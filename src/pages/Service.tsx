@@ -4,7 +4,7 @@ import { openPath } from "@tauri-apps/plugin-opener";
 import { api } from "../lib/api";
 import { errText } from "../lib/errors";
 import { toast } from "../lib/toast";
-import { useStore } from "../lib/store";
+import { activeStrategy, useStore } from "../lib/store";
 import {
   Badge,
   Button,
@@ -71,7 +71,9 @@ function FakeRow({
 
 export function ServicePage() {
   const { t } = useTranslation();
-  const { status, settings, refreshStatus, checkUpdates } = useStore();
+  const { status, settings, components, refreshStatus, checkUpdates } = useStore();
+  const engine = settings?.engine ?? "zapret1";
+  const zapret2 = engine === "zapret2";
   const [svc, setSvc] = useState<ServiceSettings | null>(null);
   const [fakes, setFakes] = useState<ActiveFakesStatus | null>(null);
   const [discordPick, setDiscordPick] = useState("");
@@ -145,7 +147,14 @@ export function ServicePage() {
     : t("service.diagnosticsDesc");
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" data-tour="service-panel">
+      {zapret2 && (
+        <Note>
+          {t("engine.serviceNote", {
+            version: components?.zapret2Version ?? "2.0.0-rc2",
+          })}
+        </Note>
+      )}
       <Panel
         title={t("service.statusBlock")}
         action={
@@ -154,6 +163,11 @@ export function ServicePage() {
           </Button>
         }
       >
+        <Row title={t("engine.activeEngine")}>
+          <Badge tone={zapret2 ? "warn" : "ok"}>
+            {zapret2 ? t("engine.name2") : t("engine.name1")}
+          </Badge>
+        </Row>
         <Row title={t("service.bypassRunning")}>
           <Badge tone={zapret?.running ? "ok" : "off"}>
             {zapret?.running ? t("common.running") : t("common.stopped")}
@@ -185,15 +199,15 @@ export function ServicePage() {
       <Panel title={t("service.serviceBlock")}>
         <Row
           title={t("service.install")}
-          description={`${t("service.installDesc")} (${settings?.selectedStrategy?.replace(/\.bat$/i, "") ?? "—"})`}
+          description={`${t("service.installDesc")} (${activeStrategy(settings)?.replace(/\.bat$/i, "") ?? "—"})`}
         >
           <Button
             variant="primary"
-            disabled={busy !== null || !settings?.selectedStrategy}
+            disabled={busy !== null || !activeStrategy(settings)}
             onClick={() =>
               void run(
                 "install",
-                () => api.installZapretService(settings!.selectedStrategy!),
+                () => api.installZapretService(activeStrategy(settings)!),
                 t("common.saved"),
               )
             }

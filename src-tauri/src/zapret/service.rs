@@ -310,7 +310,15 @@ pub fn install_zapret_service(strategy_file: String) -> Result<(), String> {
         let args = strategy::winws_args(&strategy_file)?;
         tcp_enable();
 
-        let exe = paths::zapret_bin_dir().join("winws.exe");
+        let engine = super::engine::active();
+        let exe = engine.exe_path();
+        if !exe.is_file() {
+            return Err(format!(
+                "{} not found — install {} first",
+                engine.exe_name(),
+                engine.as_str()
+            ));
+        }
         let bin_path = format!(
             "\"{}\" {}",
             exe.display(),
@@ -385,7 +393,7 @@ pub fn ensure_zapret_released(state: &AppState, delete_services: bool) {
     }
 
     super::process::stop(state);
-    super::process::force_kill_winws();
+    super::process::force_kill_engine_exes();
 
     #[cfg(windows)]
     {
@@ -399,8 +407,8 @@ pub fn ensure_zapret_released(state: &AppState, delete_services: bool) {
                 let _ = run_capture("sc", &["delete", name]);
             }
         }
-        super::process::force_kill_winws();
-        super::process::wait_for_winws_exit(std::time::Duration::from_secs(6));
+        super::process::force_kill_engine_exes();
+        super::process::wait_for_engine_exes_exit(std::time::Duration::from_secs(6));
     }
 
     #[cfg(not(windows))]

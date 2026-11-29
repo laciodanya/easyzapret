@@ -75,8 +75,58 @@ export default {
     autopilot_busy: "Автопилот сейчас проверяет или меняет стратегию. Подождите минуту и повторите.",
     no_services: "Выберите хотя бы один сервис для проверки.",
     no_configs: "Нет стратегий для проверки. Установите zapret в настройках.",
+    unknown_engine: "Неизвестный движок Zapret.",
+    zapret1_not_installed: "Zapret 1 не установлен. Скачайте его в настройках.",
+    zapret2_not_installed: "Zapret 2 не установился. Проверьте сеть и попробуйте снова.",
+    zapret_tests_running: "Сначала дождитесь окончания теста стратегий.",
     generic: "Произошла ошибка: {{message}}",
     initFailed: "Не удалось загрузить настройки. Перезапустите приложение.",
+  },
+  engine: {
+    beta: "Бета",
+    toggleLabel: "Zapret 2",
+    homeTitle2: "Zapret 2",
+    name1: "Zapret 1",
+    name2: "Zapret 2 (бета)",
+    activeEngine: "Движок",
+    switchedTo2: "Включён Zapret 2",
+    switchedTo1: "Вернулись на Zapret 1",
+    confirmTo2Title: "Включить Zapret 2?",
+    confirmTo2Action: "Включить бету",
+    confirmTo2Body1:
+      "Zapret 2 — новое ядро bol-van: правила обхода DPI живут в Lua, а не внутри winws. Flowseal уже перевёл свою сборку на него.",
+    confirmTo2Body2:
+      "Имеет смысл, если старые стратегии перестали помогать, или хотите проверить свежие (в том числе YouTube WS).",
+    confirmTo2Body3:
+      "Zapret 1 не удаляется. Оба движка сразу нельзя: WinDivert один, конфликт гарантирован. Перед сменой всё остановим.",
+    confirmTo2BodyDownload: "При первом включении скачается около 2 МБ с GitHub.",
+    confirmTo2BodyInstalled: "Сборка Zapret 2 уже лежит рядом — просто переключим активный движок.",
+    confirmTo1Title: "Вернуться на Zapret 1?",
+    confirmTo1Action: "Вернуться",
+    confirmTo1Body1: "Остановим текущий обход и снова включим привычный Zapret 1.",
+    confirmTo1Body2: "Папка Zapret 2 останется на диске — бету можно включить снова в любой момент.",
+    serviceNote:
+      "Сейчас активен Zapret 2 {{version}}: winws2.exe и папка lua. Служба Windows та же (zapret), но указывает на новое ядро.",
+  },
+  zapret2Tour: {
+    progress: "{{current}} из {{total}}",
+    next: "Дальше",
+    skip: "Пропустить",
+    done: "Понятно",
+    step1Title: "Бета рядом со старым Zapret",
+    step1Body:
+      "Тумблер переключает ядро. По умолчанию остаётся Zapret 1. Включить и выключить бету можно в любой момент.",
+    step2Title: "Стратегии другие",
+    step2Body:
+      "Список стратегий берётся из папки Zapret 2. Появились новые варианты вроде YouTube WS — если ролики не грузились, начните с них.",
+    step3Title: "Вкладка «Сервис»",
+    step3Body:
+      "Установка службы, Game Filter и списки работают как раньше, но файлы теперь в C:\\EasyZapret\\zapret2.",
+    step4Title: "Тесты и автопилот",
+    step4Body:
+      "Прогон стратегий и автопилот смотрят на активный движок. После смены ядра имеет смысл прогнать тест заново.",
+    step5Title: "Как вернуться",
+    step5Body: "Снимите тумблер Zapret 2 на главной — снова заработает Zapret 1, бета останется на диске.",
   },
   updates: {
     check: "Проверить обновления",

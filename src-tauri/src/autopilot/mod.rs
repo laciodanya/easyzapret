@@ -486,7 +486,9 @@ fn current_strategy(state: &AppState) -> String {
         .or_else(|| {
             crate::util::lock_mutex(&state.current_strategy)
                 .clone()
-                .or_else(|| settings::load().selected_strategy)
+                .or_else(|| {
+                    crate::zapret::engine::selected_strategy(crate::zapret::engine::active())
+                })
         })
         .unwrap_or_else(|| "general.bat".into())
 }
@@ -510,7 +512,10 @@ async fn switch_to(app: &AppHandle, next: &str) -> Result<(), String> {
     .await
     .map_err(|e| format!("switch task failed: {e}"))?;
     if result.is_ok() {
-        let _ = settings::update(|s| s.selected_strategy = Some(next.to_string()));
+        let _ = crate::zapret::engine::set_selected_strategy(
+            crate::zapret::engine::active(),
+            Some(next.to_string()),
+        );
     }
     result
 }

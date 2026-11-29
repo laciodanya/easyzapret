@@ -38,6 +38,14 @@ const TRUSTED_COMPONENT_ASSETS: &[TrustedComponentAsset] = &[
         sha256: "291af673bd0238506f9548e0e94ca0abf244000f4c9a06960544fb01c5f97b34",
     },
     TrustedComponentAsset {
+        component: "zapret2",
+        repo: ZAPRET_REPO,
+        tag: "2.0.0-rc2",
+        name: "zapret-discord-youtube-2.0.0-rc2.zip",
+        size: 1_795_181,
+        sha256: "fcb3588a679413db96793e731cea8762bdd509e9991949dee552732b4228e3cc",
+    },
+    TrustedComponentAsset {
         component: "tgproxy",
         repo: TG_REPO,
         tag: "v1.11.4",
@@ -116,6 +124,8 @@ pub struct AppUpdateStatus {
 pub struct ComponentsState {
     pub zapret_installed: bool,
     pub zapret_version: Option<String>,
+    pub zapret2_installed: bool,
+    pub zapret2_version: Option<String>,
     pub tg_installed: bool,
     pub tg_version: Option<String>,
     pub data_dir: String,
@@ -297,6 +307,22 @@ pub fn installed_zapret_version() -> Option<String> {
         }
     }
     settings::load().zapret_version
+}
+
+pub fn installed_zapret2_version() -> Option<String> {
+    // Prefer the pin we recorded — Flowseal's 2.x service.bat may still carry
+    // an old LOCAL_VERSION string during release candidates.
+    let s = settings::load();
+    if let Some(v) = s.zapret2_version {
+        return Some(v);
+    }
+    let bat = paths::zapret2_dir().join("service.bat");
+    if let Ok(bytes) = std::fs::read(&bat) {
+        if let Some(version) = parse_local_version(&String::from_utf8_lossy(&bytes)) {
+            return Some(version);
+        }
+    }
+    None
 }
 
 fn parse_local_version(text: &str) -> Option<String> {
@@ -859,6 +885,239 @@ async fn install_zapret(app: &AppHandle) -> Result<String, String> {
     Ok(release.tag_name)
 }
 
+fn seed_zapret2_user_files_from_v1(staging: &Path) -> Result<(), String> {
+    for rel in ZAPRET_USER_FILES {
+        let dst = staging.join(rel);
+        if dst.exists() {
+            continue;
+        }
+        let src = paths::zapret_dir().join(rel);
+        if !src.is_file() {
+            continue;
+        }
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::copy(&src, &dst).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn backup_zapret2_user_files(backup_dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut saved = Vec::new();
+    for rel in ZAPRET_USER_FILES {
+        let src = paths::zapret2_dir().join(rel);
+        if src.exists() {
+            let dst = backup_dir.join(rel.replace('/', "_"));
+            if std::fs::create_dir_all(backup_dir).is_ok() && std::fs::copy(&src, &dst).is_ok() {
+                saved.push((rel.to_string(), dst));
+            }
+        }
+    }
+    saved
+}
+
+async fn relocate_zapret2_dir(app: &AppHandle, backup: &Path) -> Result<bool, String> {
+    let target = paths::zapret2_dir();
+    if !target.exists() {
+        return Ok(false);
+    }
+
+    let mut last_err = String::new();
+    for attempt in 0..8u32 {
+        if attempt > 0 {
+            let state = app.state::<crate::AppState>();
+            crate::zapret::service::ensure_zapret_released(&state, false);
+            tokio::time::sleep(std::time::Duration::from_millis(
+                400 + u64::from(attempt) * 350,
+            ))
+            .await;
+        }
+        match std::fs::rename(&target, backup) {
+            Ok(()) => {
+                logs::append(
+                    "app",
+                    &format!("Relocated old zapret2 dir to {}", backup.display()),
+                );
+                return Ok(true);
+            }
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+
+    Err(format!(
+        "cannot preserve the existing zapret2 directory for rollback: {last_err}"
+    ))
+}
+
+fn rollback_zapret2_swap(backup: &Path) -> Result<(), String> {
+    let target = paths::zapret2_dir();
+    let failed = temporary_path("zapret2.failed");
+    if target.exists() {
+        std::fs::rename(&target, &failed)
+            .map_err(|e| format!("failed to move incomplete zapret2 install aside: {e}"))?;
+    }
+    if backup.exists() {
+        std::fs::rename(backup, &target)
+            .map_err(|e| format!("failed to restore previous zapret2 install: {e}"))?;
+    }
+    if failed.exists() {
+        schedule_staged_cleanup(failed);
+    }
+    Ok(())
+}
+
+/// Public install entry used by the engine switch when zapret2 is missing.
+pub async fn install_zapret2(app: AppHandle) -> Result<String, String> {
+    let _install_guard = INSTALL_LOCK
+        .try_lock()
+        .map_err(|_| "another component installation is already running".to_string())?;
+    paths::ensure_dirs().map_err(|e| e.to_string())?;
+    install_zapret2_inner(&app).await
+}
+
+async fn install_zapret2_inner(app: &AppHandle) -> Result<String, String> {
+    let previous_version = settings::load().zapret2_version;
+    let trusted = trusted_component("zapret2")?;
+    let release = fetch_release_by_tag(trusted.repo, trusted.tag).await?;
+    let asset = release
+        .assets
+        .iter()
+        .find(|asset| asset.name == trusted.name)
+        .ok_or_else(|| format!("trusted asset {} is missing from the release", trusted.name))?;
+
+    logs::append(
+        "app",
+        &format!("Downloading zapret2 {} ...", release.tag_name),
+    );
+
+    let archive = temporary_path("zapret2.download.zip");
+    let staging = temporary_path("zapret2.staging");
+    let backup_dir = temporary_path("zapret2.user-backup");
+    remove_temporary(&archive);
+    remove_temporary(&staging);
+    remove_temporary(&backup_dir);
+    if let Err(e) = download_asset(app, trusted, asset, &archive).await {
+        remove_temporary(&archive);
+        return Err(e);
+    }
+
+    let _ = app.emit(
+        "install-progress",
+        InstallProgress {
+            component: "zapret2".into(),
+            phase: "extracting".into(),
+            downloaded: 0,
+            total: 0,
+        },
+    );
+
+    if let Err(e) = extract_zip(&archive, &staging) {
+        remove_temporary(&archive);
+        remove_temporary(&staging);
+        return Err(format!("failed to extract verified zapret2 archive: {e}"));
+    }
+    if !staging.join("bin").join("winws2.exe").is_file() {
+        remove_temporary(&archive);
+        remove_temporary(&staging);
+        return Err("verified zapret2 archive does not contain bin/winws2.exe".into());
+    }
+    if !staging.join("lua").is_dir() {
+        remove_temporary(&archive);
+        remove_temporary(&staging);
+        return Err("verified zapret2 archive does not contain lua/".into());
+    }
+
+    let saved = backup_zapret2_user_files(&backup_dir);
+    if let Err(e) = restore_user_files(&saved, &staging) {
+        remove_temporary(&archive);
+        remove_temporary(&staging);
+        remove_temporary(&backup_dir);
+        return Err(format!("failed to prepare zapret2 user files: {e}"));
+    }
+    if let Err(e) = seed_zapret2_user_files_from_v1(&staging) {
+        remove_temporary(&archive);
+        remove_temporary(&staging);
+        remove_temporary(&backup_dir);
+        return Err(format!("failed to seed zapret2 lists from zapret1: {e}"));
+    }
+    unblock_files(&staging);
+
+    let prev_state = {
+        let state = app.state::<crate::AppState>();
+        crate::zapret::service::stop_for_update(&state)
+    };
+    let old_tree = temporary_path("zapret2.previous");
+    remove_temporary(&old_tree);
+
+    let old_tree_exists = match relocate_zapret2_dir(app, &old_tree).await {
+        Ok(value) => value,
+        Err(e) => {
+            let state = app.state::<crate::AppState>();
+            let restore = crate::zapret::service::restore_after_update(&state, &prev_state);
+            remove_temporary(&archive);
+            remove_temporary(&staging);
+            remove_temporary(&backup_dir);
+            return Err(match restore {
+                Ok(()) => e,
+                Err(restore_error) => {
+                    format!("{e}; also failed to restore run state: {restore_error}")
+                }
+            });
+        }
+    };
+
+    if let Err(e) = std::fs::rename(&staging, paths::zapret2_dir()) {
+        let _ = rollback_zapret2_swap(&old_tree);
+        let state = app.state::<crate::AppState>();
+        let _ = crate::zapret::service::restore_after_update(&state, &prev_state);
+        remove_temporary(&archive);
+        remove_temporary(&staging);
+        remove_temporary(&backup_dir);
+        return Err(format!("failed to commit zapret2 install: {e}"));
+    }
+
+    let commit_result =
+        crate::zapret::strategy::ensure_user_lists_for(crate::zapret::engine::Engine::Zapret2)
+            .map_err(|e| e.to_string())
+            .and_then(|_| {
+                settings::update(|s| s.zapret2_version = Some(release.tag_name.clone())).map(|_| ())
+            });
+
+    if let Err(commit_error) = commit_result {
+        let _ = rollback_zapret2_swap(&old_tree);
+        let _ = settings::update(|s| s.zapret2_version = previous_version.clone());
+        let state = app.state::<crate::AppState>();
+        let _ = crate::zapret::service::restore_after_update(&state, &prev_state);
+        remove_temporary(&archive);
+        remove_temporary(&backup_dir);
+        return Err(format!("zapret2 install was not committed: {commit_error}"));
+    }
+
+    {
+        let state = app.state::<crate::AppState>();
+        if let Err(restore_error) =
+            crate::zapret::service::restore_after_update(&state, &prev_state)
+        {
+            logs::warn(
+                "app",
+                &format!(
+                    "zapret2 installed but previous run state restore failed: {restore_error}"
+                ),
+            );
+        }
+    }
+
+    remove_temporary(&archive);
+    remove_temporary(&backup_dir);
+    if old_tree_exists {
+        schedule_staged_cleanup(old_tree);
+    }
+
+    logs::append("app", &format!("zapret2 {} installed", release.tag_name));
+    Ok(release.tag_name)
+}
+
 fn rollback_tg_swap(destination: &Path, backup: &Path) -> Result<(), String> {
     let failed = temporary_path("tgproxy.failed.exe");
     if destination.exists() {
@@ -1021,6 +1280,7 @@ pub async fn install_component(app: AppHandle, component: String) -> Result<Stri
     logs::append("app", &format!("install requested: {component}"));
     let result = match component.as_str() {
         "zapret" => install_zapret(&app).await,
+        "zapret2" => install_zapret2_inner(&app).await,
         "tgproxy" => install_tg(&app).await,
         _ => Err(format!("unknown component: {component}")),
     };
@@ -1049,6 +1309,8 @@ pub fn get_components_state() -> ComponentsState {
     ComponentsState {
         zapret_installed: paths::zapret_bin_dir().join("winws.exe").exists(),
         zapret_version: installed_zapret_version(),
+        zapret2_installed: crate::zapret::engine::Engine::Zapret2.is_installed(),
+        zapret2_version: installed_zapret2_version(),
         tg_installed: paths::tg_exe().exists(),
         tg_version: s.tg_version,
         data_dir: paths::data_dir().to_string_lossy().to_string(),
@@ -1063,6 +1325,7 @@ pub async fn check_updates() -> Vec<UpdateStatus> {
     for trusted in TRUSTED_COMPONENT_ASSETS {
         let installed = match trusted.component {
             "zapret" => installed_zapret_version(),
+            "zapret2" => installed_zapret2_version(),
             "tgproxy" => s.tg_version.clone(),
             _ => None,
         };

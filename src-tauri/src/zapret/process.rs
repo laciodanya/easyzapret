@@ -4,8 +4,9 @@ use std::process::Stdio;
 use sysinfo::Process;
 use tauri::State;
 
+use crate::zapret::engine::{self, Engine};
 use crate::zapret::strategy;
-use crate::{logs, paths, util, AppState};
+use crate::{logs, util, AppState};
 
 fn normalized_exe(path: &std::path::Path) -> String {
     path.to_string_lossy()
@@ -14,48 +15,108 @@ fn normalized_exe(path: &std::path::Path) -> String {
         .to_ascii_lowercase()
 }
 
-fn is_managed_winws(process: &Process) -> bool {
+fn is_engine_process(process: &Process, engine: Engine) -> bool {
     if !process
         .name()
         .to_string_lossy()
-        .eq_ignore_ascii_case("winws.exe")
+        .eq_ignore_ascii_case(engine.exe_name())
     {
         return false;
     }
     process
         .exe()
-        .map(|exe| {
-            normalized_exe(exe) == normalized_exe(&paths::zapret_bin_dir().join("winws.exe"))
+        .map(|exe| normalized_exe(exe) == normalized_exe(&engine.exe_path()))
+        .unwrap_or(false)
+}
+
+fn is_any_engine_exe(process: &Process) -> bool {
+    let name = process.name().to_string_lossy();
+    name.eq_ignore_ascii_case("winws.exe") || name.eq_ignore_ascii_case("winws2.exe")
+}
+
+/// True when the active engine's managed binary is running.
+pub fn winws_running() -> bool {
+    let engine = engine::active();
+    util::process_snapshot()
+        .map(|sys| {
+            sys.processes()
+                .values()
+                .any(|p| is_engine_process(p, engine))
         })
         .unwrap_or(false)
 }
 
-pub fn winws_running() -> bool {
-    util::process_snapshot()
-        .map(|sys| sys.processes().values().any(is_managed_winws))
-        .unwrap_or(false)
-}
-
 pub fn kill_all_winws() {
+    let engine = engine::active();
     let Some(sys) = util::process_snapshot() else {
         return;
     };
     for p in sys.processes().values() {
-        if is_managed_winws(p) {
+        if is_engine_process(p, engine) {
             p.kill();
         }
     }
 }
 
-/// Force-terminates every winws.exe instance. On Windows `taskkill /F` is
-/// more reliable than sysinfo::Process::kill for processes holding WinDivert
-/// and cygwin DLLs in zapret/bin.
-pub fn force_kill_winws() {
+/// Force-terminates every winws.exe / winws2.exe (both trees). Needed when
+/// switching engines so WinDivert is never held by the inactive binary.
+pub fn force_kill_engine_exes() {
     #[cfg(windows)]
     {
         for _ in 0..4 {
             if let Some(sys) = util::process_snapshot() {
-                for process in sys.processes().values().filter(|p| is_managed_winws(p)) {
+                for process in sys.processes().values().filter(|p| is_any_engine_exe(p)) {
+                    let pid = process.pid().as_u32().to_string();
+                    let _ = crate::util::run_capture("taskkill", &["/PID", &pid, "/T", "/F"]);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if !any_engine_exe_running() {
+                return;
+            }
+        }
+    }
+    if let Some(sys) = util::process_snapshot() {
+        for p in sys.processes().values() {
+            if is_any_engine_exe(p) {
+                p.kill();
+            }
+        }
+    }
+}
+
+pub fn any_engine_exe_running() -> bool {
+    util::process_snapshot()
+        .map(|sys| sys.processes().values().any(is_any_engine_exe))
+        .unwrap_or(false)
+}
+
+pub fn wait_for_engine_exes_exit(max_wait: std::time::Duration) {
+    let deadline = std::time::Instant::now() + max_wait;
+    while std::time::Instant::now() < deadline {
+        if !any_engine_exe_running() {
+            return;
+        }
+        force_kill_engine_exes();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+    }
+}
+
+/// Force-terminates the active engine binary. On Windows `taskkill /F` is
+/// more reliable than sysinfo::Process::kill for processes holding WinDivert
+/// and cygwin DLLs in zapret/bin.
+pub fn force_kill_winws() {
+    #[cfg(windows)]
+    let engine = engine::active();
+    #[cfg(windows)]
+    {
+        for _ in 0..4 {
+            if let Some(sys) = util::process_snapshot() {
+                for process in sys
+                    .processes()
+                    .values()
+                    .filter(|p| is_engine_process(p, engine))
+                {
                     let pid = process.pid().as_u32().to_string();
                     let _ = crate::util::run_capture("taskkill", &["/PID", &pid, "/T", "/F"]);
                 }
@@ -69,7 +130,7 @@ pub fn force_kill_winws() {
     kill_all_winws();
 }
 
-/// Blocks until winws.exe is gone or `max_wait` elapses.
+/// Blocks until the active engine exe is gone or `max_wait` elapses.
 pub fn wait_for_winws_exit(max_wait: std::time::Duration) {
     let deadline = std::time::Instant::now() + max_wait;
     while std::time::Instant::now() < deadline {
@@ -81,42 +142,56 @@ pub fn wait_for_winws_exit(max_wait: std::time::Duration) {
     }
 }
 
-/// Starts winws.exe with the arguments extracted from the selected strategy
-/// bat. Mirrors running `general*.bat` manually, minus the console window.
+/// Starts the active engine with arguments from the selected strategy bat.
 pub fn start_strategy(state: &AppState, bat_name: &str) -> Result<(), String> {
-    let exe = paths::zapret_bin_dir().join("winws.exe");
+    let engine = engine::active();
+    let exe = engine.exe_path();
     if !exe.exists() {
-        return Err("winws.exe not found — install zapret first".into());
+        return Err(match engine {
+            Engine::Zapret1 => "winws.exe not found — install zapret first".into(),
+            Engine::Zapret2 => "winws2.exe not found — enable Zapret 2 beta first".into(),
+        });
     }
     if winws_running() {
         return Err("already_running".into());
     }
-    // service.bat refuses to run the standalone bat while the service is active.
+    // Refuse while the Windows service owns WinDivert.
     let svc = super::service::query_service_state("zapret");
     if svc.as_deref() == Some("RUNNING") {
         return Err("service_running".into());
     }
 
-    // winws references *-user.txt lists that the release does not ship.
-    strategy::ensure_user_lists().map_err(|e| format!("failed to create user lists: {e}"))?;
+    strategy::ensure_user_lists_for(engine)
+        .map_err(|e| format!("failed to create user lists: {e}"))?;
 
-    let args = strategy::winws_args(bat_name)?;
-    logs::append("zapret", &format!("Starting strategy: {bat_name}"));
-    logs::append("zapret", &format!("winws args: {}", args.join(" ")));
+    let args = strategy::winws_args_for(engine, bat_name)?;
+    logs::append(
+        "zapret",
+        &format!("Starting strategy: {bat_name} ({})", engine.as_str()),
+    );
+    logs::append(
+        "zapret",
+        &format!("{} args: {}", engine.exe_name(), args.join(" ")),
+    );
 
     let mut cmd = crate::util::hidden_command(&exe.to_string_lossy());
     cmd.args(&args)
-        .current_dir(paths::zapret_bin_dir())
+        .current_dir(engine.bin_dir())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().map_err(|e| {
-        logs::error("zapret", &format!("failed to start winws.exe: {e}"));
-        format!("failed to start winws.exe: {e}")
+        logs::error(
+            "zapret",
+            &format!("failed to start {}: {e}", engine.exe_name()),
+        );
+        format!("failed to start {}: {e}", engine.exe_name())
     })?;
-    logs::append("zapret", &format!("winws.exe started (pid {})", child.id()));
+    logs::append(
+        "zapret",
+        &format!("{} started (pid {})", engine.exe_name(), child.id()),
+    );
 
-    // Pipe winws output into zapret.log for the in-app log viewer.
     if let Some(stdout) = child.stdout.take() {
         std::thread::spawn(move || {
             for line in std::io::BufReader::new(stdout)
@@ -141,15 +216,16 @@ pub fn start_strategy(state: &AppState, bat_name: &str) -> Result<(), String> {
     *crate::util::lock_mutex(&state.zapret_child) = Some(child);
     *crate::util::lock_mutex(&state.current_strategy) = Some(bat_name.to_string());
 
-    // winws exits within a second or two when its args or the driver are wrong.
-    // Record that fact so a log shared on GitHub explains "it just turns off".
     let watch = bat_name.to_string();
+    let exe_name = engine.exe_name();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(4));
         if !winws_running() {
             logs::error(
                 "zapret",
-                &format!("winws.exe is not running 4s after start of '{watch}' — it exited early (check the output above)"),
+                &format!(
+                    "{exe_name} is not running 4s after start of '{watch}' — it exited early (check the output above)"
+                ),
             );
         }
     });
@@ -161,10 +237,12 @@ pub fn stop(state: &AppState) {
         let _ = child.kill();
         let _ = child.wait();
     }
-    // Also stop instances started outside of the app (parity with taskkill).
     kill_all_winws();
     *crate::util::lock_mutex(&state.current_strategy) = None;
-    logs::append("zapret", "winws.exe stopped");
+    logs::append(
+        "zapret",
+        &format!("{} stopped", engine::active().exe_name()),
+    );
 }
 
 #[tauri::command]

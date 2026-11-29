@@ -23,7 +23,7 @@ export function UpdatesModal() {
   const [installing, setInstalling] = useState<string | null>(null);
   const [appInstalling, setAppInstalling] = useState<AppUpdateProgress | null>(null);
   const [dataInstalling, setDataInstalling] = useState<"ipset" | "hosts" | null>(null);
-  const [confirm, setConfirm] = useState<"zapret" | "tgproxy" | null>(null);
+  const [confirm, setConfirm] = useState<"zapret" | "zapret2" | "tgproxy" | null>(null);
 
   const available = updates?.filter((u) => u.updateAvailable) ?? [];
   const appAvailable = !!appUpdate?.updateAvailable;
@@ -54,7 +54,7 @@ export function UpdatesModal() {
     }
   }
 
-  async function install(component: "zapret" | "tgproxy") {
+  async function install(component: "zapret" | "zapret2" | "tgproxy") {
     setConfirm(null);
     setInstalling(component);
     try {
@@ -164,7 +164,11 @@ export function UpdatesModal() {
           <div key={u.component} className="flex items-center justify-between gap-4 py-3">
             <div>
               <div className="text-sm font-medium text-fg">
-                {u.component === "zapret" ? "Zapret" : "Telegram Proxy"}
+                {u.component === "zapret"
+                  ? "Zapret"
+                  : u.component === "zapret2"
+                    ? "Zapret 2"
+                    : "Telegram Proxy"}
               </div>
               <div className="text-[13px]">
                 {u.installed ?? "—"} → <span className="font-medium text-fg">{u.latest}</span>

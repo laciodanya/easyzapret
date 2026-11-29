@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { api } from "../lib/api";
 import { errText } from "../lib/errors";
 import { toast } from "../lib/toast";
-import { useStore } from "../lib/store";
+import { strategyPatchForEngine, useStore } from "../lib/store";
 import { Icon } from "./icons";
 import { Empty, Input, Modal, Spinner, cn } from "./ui";
 
@@ -35,7 +35,9 @@ export function StrategyPickerModal({
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const selected = settings?.selectedStrategy;
+  const engine = settings?.engine ?? "zapret1";
+  const selected =
+    engine === "zapret2" ? settings?.selectedStrategyZapret2 : settings?.selectedStrategy;
   const zapretRunning = !!status?.zapret.running;
 
   const filtered = useMemo(() => {
@@ -77,7 +79,7 @@ export function StrategyPickerModal({
     }
     setBusy(true);
     try {
-      await updateSettings({ selectedStrategy: name });
+      await updateSettings(strategyPatchForEngine(engine, name));
       if (zapretRunning) {
         await api.stopZapret();
         await api.startZapret(name);

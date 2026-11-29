@@ -50,8 +50,11 @@ const state = {
   settings: {
     language: "ru",
     theme: "system",
+    engine: "zapret1",
     selectedStrategy: "general (ALT5).bat",
-    zapretVersion: "1.9.7",
+    selectedStrategyZapret2: "general.bat",
+    zapretVersion: "1.10.4",
+    zapret2Version: null,
     tgVersion: "1.4.2",
     checkUpdatesOnStart: true,
     autopilot: {
@@ -83,6 +86,7 @@ const state = {
       startMinimized: false,
     },
     lastSeenChangelogVersion: "0.6.2",
+    zapret2TourSeen: false,
   } as Record<string, unknown>,
 };
 
@@ -171,11 +175,33 @@ const handlers: Record<string, Handler> = {
   },
   get_components_state: () => ({
     zapretInstalled: true,
-    zapretVersion: "1.9.7",
+    zapretVersion: "1.10.4",
+    zapret2Installed: state.settings.zapret2Version != null,
+    zapret2Version: state.settings.zapret2Version,
     tgInstalled: true,
     tgVersion: "1.4.2",
     dataDir: "C:\\EasyZapret",
   }),
+  set_zapret_engine: (a) => {
+    const engine = a.engine === "zapret2" ? "zapret2" : "zapret1";
+    state.settings.engine = engine;
+    if (engine === "zapret2" && state.settings.zapret2Version == null) {
+      state.settings.zapret2Version = "2.0.0-rc2";
+    }
+    state.zapretRunning = false;
+    const showTour = engine === "zapret2" && !state.settings.zapret2TourSeen;
+    return {
+      engine,
+      installed: true,
+      serviceReinstalled: false,
+      showTour,
+      settings: { ...state.settings },
+    };
+  },
+  dismiss_zapret2_tour: () => {
+    state.settings.zapret2TourSeen = true;
+    return { ...state.settings };
+  },
   list_strategies: () => STRATEGIES,
   get_status: () => ({
     zapret: {
@@ -292,7 +318,15 @@ const handlers: Record<string, Handler> = {
   warp_reset_keys: () => undefined,
   warp_conflict_apps: () => ["ExitLag"],
   check_updates: () => [
-    { component: "zapret", installed: "1.9.7", latest: "1.9.7", updateAvailable: false, releaseUrl: null, error: null },
+    { component: "zapret", installed: "1.10.4", latest: "1.10.4", updateAvailable: false, releaseUrl: null, error: null },
+    {
+      component: "zapret2",
+      installed: state.settings.zapret2Version,
+      latest: "2.0.0-rc2",
+      updateAvailable: false,
+      releaseUrl: null,
+      error: null,
+    },
     { component: "tgproxy", installed: "1.4.2", latest: "1.4.2", updateAvailable: false, releaseUrl: null, error: null },
   ],
   check_app_update: () => {

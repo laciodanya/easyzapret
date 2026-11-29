@@ -91,9 +91,11 @@ fn settings_for_export(settings: &Settings) -> Result<serde_json::Value, String>
     let mut value = serde_json::to_value(settings).map_err(|e| e.to_string())?;
     if let Some(object) = value.as_object_mut() {
         object.remove("zapretVersion");
+        object.remove("zapret2Version");
         object.remove("tgVersion");
-        // Changelog dismissal is personal to this install.
+        // Changelog dismissal / tour progress is personal to this install.
         object.remove("lastSeenChangelogVersion");
+        object.remove("zapret2TourSeen");
     }
     Ok(value)
 }
@@ -108,8 +110,11 @@ fn merge_settings_json(
     };
     for protected in [
         "zapretVersion",
+        "zapret2Version",
         "tgVersion",
         "lastSeenChangelogVersion",
+        "zapret2TourSeen",
+        "engine",
         "easyzapretExportVersion",
     ] {
         patch.remove(protected);

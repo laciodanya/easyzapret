@@ -4,6 +4,7 @@ use std::sync::Mutex;
 
 use crate::paths;
 use crate::util;
+use crate::zapret::engine::Engine;
 
 static SETTINGS_IO: Mutex<()> = Mutex::new(());
 
@@ -100,10 +101,15 @@ pub struct Settings {
     pub language: Option<String>,
     /// "light" | "dark" | "system" (legacy "purple" maps to dark on load)
     pub theme: String,
+    /// Active DPI engine: zapret1 (winws) or zapret2 (winws2 + Lua).
+    pub engine: Engine,
     /// File name of the selected strategy bat, e.g. "general (ALT5).bat"
     pub selected_strategy: Option<String>,
+    /// Selected strategy for the zapret2 tree (kept when switching back to v1).
+    pub selected_strategy_zapret2: Option<String>,
     /// Installed release tags, used for update checks (compare to GitHub tag)
     pub zapret_version: Option<String>,
+    pub zapret2_version: Option<String>,
     pub tg_version: Option<String>,
     /// Check both components for updates on app start
     pub check_updates_on_start: bool,
@@ -111,6 +117,8 @@ pub struct Settings {
     pub autostart: AutostartSettings,
     /// Last app version for which the user dismissed the "what's new" modal.
     pub last_seen_changelog_version: Option<String>,
+    /// User finished or skipped the first-run zapret2 coach tour.
+    pub zapret2_tour_seen: bool,
 }
 
 impl Default for Settings {
@@ -118,13 +126,17 @@ impl Default for Settings {
         Self {
             language: None,
             theme: "system".into(),
+            engine: Engine::Zapret1,
             selected_strategy: None,
+            selected_strategy_zapret2: None,
             zapret_version: None,
+            zapret2_version: None,
             tg_version: None,
             check_updates_on_start: true,
             autopilot: AutopilotSettings::default(),
             autostart: AutostartSettings::default(),
             last_seen_changelog_version: None,
+            zapret2_tour_seen: false,
         }
     }
 }
@@ -254,7 +266,7 @@ pub fn patch_settings(patch: serde_json::Value) -> Result<Settings, String> {
     let patch_object = patch
         .as_object()
         .ok_or_else(|| "settings patch must be an object".to_string())?;
-    for protected in ["zapretVersion", "tgVersion"] {
+    for protected in ["zapretVersion", "zapret2Version", "tgVersion", "engine"] {
         if patch_object.contains_key(protected) {
             return Err(format!(
                 "settings field '{protected}' is managed by the updater"

@@ -21,6 +21,7 @@
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "EasyZapret"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "EasyZapret"
   nsExec::Exec 'taskkill /IM winws.exe /F'
+  nsExec::Exec 'taskkill /IM winws2.exe /F'
   nsExec::Exec 'taskkill /IM TgWsProxy_windows.exe /F'
   nsExec::Exec 'net stop zapret'
   nsExec::Exec 'sc delete zapret'

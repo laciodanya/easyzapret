@@ -142,9 +142,30 @@ function mergeSettings(raw: Settings): Settings {
   }
   return {
     ...raw,
+    engine: raw.engine === "zapret2" ? "zapret2" : "zapret1",
+    selectedStrategyZapret2: raw.selectedStrategyZapret2 ?? null,
+    zapret2Version: raw.zapret2Version ?? null,
+    zapret2TourSeen: !!raw.zapret2TourSeen,
     autopilot: { ...defaultAutopilot(), ...raw.autopilot },
     autostart,
   };
+}
+
+/** Strategy field for the currently selected engine. */
+export function activeStrategy(settings: Settings | null): string | null {
+  if (!settings) return null;
+  return settings.engine === "zapret2"
+    ? settings.selectedStrategyZapret2
+    : settings.selectedStrategy;
+}
+
+export function strategyPatchForEngine(
+  engine: Settings["engine"],
+  strategy: string | null,
+): Partial<Settings> {
+  return engine === "zapret2"
+    ? { selectedStrategyZapret2: strategy }
+    : { selectedStrategy: strategy };
 }
 
 export const useStore = create<AppStore>((set, get) => ({
@@ -226,9 +247,11 @@ export const useStore = create<AppStore>((set, get) => ({
       const strategies = await api.listStrategies();
       set({ strategies });
       const { settings } = get();
-      if (settings && !settings.selectedStrategy && strategies.length > 0) {
+      if (settings && !activeStrategy(settings) && strategies.length > 0) {
         const general = strategies.find((s) => s.toLowerCase() === "general.bat");
-        await get().updateSettings({ selectedStrategy: general ?? strategies[0] });
+        await get().updateSettings(
+          strategyPatchForEngine(settings.engine, general ?? strategies[0]),
+        );
       }
     } catch {
       set({ strategies: [] });
@@ -352,7 +375,10 @@ export function setupAutopilotListener() {
         if (ev.toStrategy) {
           useStore.setState((state) => ({
             settings: state.settings
-              ? { ...state.settings, selectedStrategy: ev.toStrategy }
+              ? {
+                  ...state.settings,
+                  ...strategyPatchForEngine(state.settings.engine, ev.toStrategy),
+                }
               : state.settings,
           }));
         }
@@ -361,7 +387,10 @@ export function setupAutopilotListener() {
         if (ev.fromStrategy && ev.toStrategy) {
           useStore.setState((state) => ({
             settings: state.settings
-              ? { ...state.settings, selectedStrategy: ev.toStrategy }
+              ? {
+                  ...state.settings,
+                  ...strategyPatchForEngine(state.settings.engine, ev.toStrategy),
+                }
               : state.settings,
           }));
           toast(

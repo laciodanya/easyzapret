@@ -4,7 +4,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "../lib/api";
 import { errText } from "../lib/errors";
 import { toast } from "../lib/toast";
-import { useStore } from "../lib/store";
+import { activeStrategy, strategyPatchForEngine, useStore } from "../lib/store";
 import { Icon } from "../components/icons";
 import {
   Badge,
@@ -194,7 +194,7 @@ export function TestsPage() {
         // Keep the order of the strategy list, drop anything that no longer exists.
         return strategies.filter((name) => chosen.includes(name));
       case "current":
-        return settings?.selectedStrategy ? [settings.selectedStrategy] : [];
+        return activeStrategy(settings) ? [activeStrategy(settings)!] : [];
       default: {
         const exhaustive: never = scope;
         return exhaustive;
@@ -359,8 +359,14 @@ export function TestsPage() {
           <span className="text-sm font-medium">
             {t("tests.bestConfig", { config: best.replace(/\.bat$/i, "") })}
           </span>
-          {best !== settings?.selectedStrategy && (
-            <Button size="sm" variant="primary" onClick={() => void updateSettings({ selectedStrategy: best })}>
+          {best !== activeStrategy(settings) && (
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() =>
+                void updateSettings(strategyPatchForEngine(settings?.engine ?? "zapret1", best))
+              }
+            >
               {t("tests.useBest")}
             </Button>
           )}
@@ -391,10 +397,14 @@ export function TestsPage() {
                 run={run}
                 columns={matrix ? shownServices : null}
                 isBest={run.config === best}
-                isCurrent={run.config === settings?.selectedStrategy}
+                isCurrent={run.config === activeStrategy(settings)}
                 open={!!expanded[run.config]}
                 onToggle={() => setExpanded((prev) => ({ ...prev, [run.config]: !prev[run.config] }))}
-                onUse={() => void updateSettings({ selectedStrategy: run.config })}
+                onUse={() =>
+                  void updateSettings(
+                    strategyPatchForEngine(settings?.engine ?? "zapret1", run.config),
+                  )
+                }
               />
             ))}
           </div>

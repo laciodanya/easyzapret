@@ -38,7 +38,8 @@ export function UpdateButton() {
   for (const u of updates ?? []) {
     if (!u.updateAvailable || !u.latest) continue;
     items.push({
-      name: u.component === "zapret" ? "Zapret" : "Telegram Proxy",
+      name:
+        u.component === "zapret" ? "Zapret" : u.component === "zapret2" ? "Zapret 2" : "Telegram Proxy",
       detail: `${u.installed ?? "—"} → ${u.latest}`,
     });
   }

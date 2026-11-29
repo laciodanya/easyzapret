@@ -57,6 +57,10 @@ pub fn zapret_dir() -> PathBuf {
     data_dir().join("zapret")
 }
 
+pub fn zapret2_dir() -> PathBuf {
+    data_dir().join("zapret2")
+}
+
 pub fn zapret_bin_dir() -> PathBuf {
     zapret_dir().join("bin")
 }
@@ -128,7 +132,7 @@ pub fn ensure_dirs() -> std::io::Result<()> {
         }
     }
 
-    for dir in [zapret_dir(), tg_dir(), logs_dir(), tmp_dir()] {
+    for dir in [zapret_dir(), zapret2_dir(), tg_dir(), logs_dir(), tmp_dir()] {
         #[cfg(windows)]
         reject_reparse_point(&dir)?;
         std::fs::create_dir_all(dir)?;

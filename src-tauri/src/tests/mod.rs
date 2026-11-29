@@ -668,10 +668,11 @@ async fn run_tests_inner(
                 continue;
             }
         };
-        let exe = paths::zapret_bin_dir().join("winws.exe");
+        let engine = crate::zapret::engine::active();
+        let exe = engine.exe_path();
         let child = crate::util::hidden_command(&exe.to_string_lossy())
             .args(&args)
-            .current_dir(paths::zapret_bin_dir())
+            .current_dir(engine.bin_dir())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
@@ -680,7 +681,7 @@ async fn run_tests_inner(
             Err(e) => {
                 emit(
                     app,
-                    json!({ "kind": "config-done", "config": config, "ok": 0, "fail": 0, "error": format!("winws start failed: {e}") }),
+                    json!({ "kind": "config-done", "config": config, "ok": 0, "fail": 0, "error": format!("{} start failed: {e}", engine.exe_name()) }),
                 );
                 continue;
             }

@@ -13,6 +13,10 @@ const KNOWN_ERRORS = [
   "autopilot_busy",
   "no_services",
   "no_configs",
+  "unknown_engine",
+  "zapret1_not_installed",
+  "zapret2_not_installed",
+  "zapret_tests_running",
 ];
 
 export function errText(t: TFunction, e: unknown): string {

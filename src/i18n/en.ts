@@ -75,8 +75,58 @@ export default {
     autopilot_busy: "Autopilot is checking or switching the strategy right now. Wait a minute and try again.",
     no_services: "Pick at least one service to test.",
     no_configs: "There are no strategies to test. Install zapret in Settings.",
+    unknown_engine: "Unknown Zapret engine.",
+    zapret1_not_installed: "Zapret 1 is not installed. Download it in Settings.",
+    zapret2_not_installed: "Zapret 2 did not install. Check the network and try again.",
+    zapret_tests_running: "Wait for the strategy test to finish first.",
     generic: "An error occurred: {{message}}",
     initFailed: "Could not load settings. Try restarting the app.",
+  },
+  engine: {
+    beta: "Beta",
+    toggleLabel: "Zapret 2",
+    homeTitle2: "Zapret 2",
+    name1: "Zapret 1",
+    name2: "Zapret 2 (beta)",
+    activeEngine: "Engine",
+    switchedTo2: "Switched to Zapret 2",
+    switchedTo1: "Back on Zapret 1",
+    confirmTo2Title: "Turn on Zapret 2?",
+    confirmTo2Action: "Enable beta",
+    confirmTo2Body1:
+      "Zapret 2 is bol-van’s new engine: DPI bypass logic lives in Lua instead of inside winws. Flowseal already moved its build to it.",
+    confirmTo2Body2:
+      "Worth trying when old strategies stop helping, or when you want the newer ones (including YouTube WS).",
+    confirmTo2Body3:
+      "Zapret 1 stays on disk. You can’t run both at once — there’s one WinDivert driver. We’ll stop everything before switching.",
+    confirmTo2BodyDownload: "The first enable downloads about 2 MB from GitHub.",
+    confirmTo2BodyInstalled: "Zapret 2 is already installed beside v1 — we’ll just flip the active engine.",
+    confirmTo1Title: "Switch back to Zapret 1?",
+    confirmTo1Action: "Switch back",
+    confirmTo1Body1: "We’ll stop the current bypass and bring back the familiar Zapret 1.",
+    confirmTo1Body2: "The Zapret 2 folder stays on disk — you can enable the beta again anytime.",
+    serviceNote:
+      "Zapret 2 {{version}} is active: winws2.exe and the lua folder. The Windows service name is still zapret, but it points at the new engine.",
+  },
+  zapret2Tour: {
+    progress: "{{current}} of {{total}}",
+    next: "Next",
+    skip: "Skip",
+    done: "Got it",
+    step1Title: "Beta next to the old Zapret",
+    step1Body:
+      "This toggle flips the engine. Zapret 1 stays the default. You can turn the beta on and off whenever you want.",
+    step2Title: "Different strategies",
+    step2Body:
+      "The strategy list comes from the Zapret 2 folder. New options like YouTube WS show up here — try them if videos won’t load.",
+    step3Title: "Service tab",
+    step3Body:
+      "Service install, Game Filter and lists work as before, but the files now live under C:\\EasyZapret\\zapret2.",
+    step4Title: "Tests and Autopilot",
+    step4Body:
+      "Strategy tests and Autopilot follow the active engine. After switching, run a fresh test.",
+    step5Title: "How to go back",
+    step5Body: "Turn off Zapret 2 on Home — Zapret 1 returns, and the beta stays installed.",
   },
   updates: {
     check: "Check for updates",

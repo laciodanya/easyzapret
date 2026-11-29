@@ -9,7 +9,9 @@ import type {
   ComponentsState,
   ConfigImportResult,
   DiagItem,
+  EngineSwitchResult,
   FullStatus,
+  ZapretEngine,
   HostsCheck,
   ServiceHealth,
   ServiceSettings,
@@ -86,13 +88,16 @@ export const api = {
 
   // components / updates
   getComponentsState: () => call<ComponentsState>("get_components_state"),
-  installComponent: (component: "zapret" | "tgproxy") =>
+  installComponent: (component: "zapret" | "zapret2" | "tgproxy") =>
     call<string>("install_component", { component }),
   checkUpdates: () => call<UpdateStatus[]>("check_updates"),
   checkAppUpdate: () => call<AppUpdateStatus>("check_app_update"),
 
   // zapret
   listStrategies: () => call<string[]>("list_strategies"),
+  setZapretEngine: (engine: ZapretEngine) =>
+    call<EngineSwitchResult>("set_zapret_engine", { engine }),
+  dismissZapret2Tour: () => call<Settings>("dismiss_zapret2_tour"),
   startZapret: (strategyFile: string) => call<void>("start_zapret", { strategyFile }),
   stopZapret: () => call<void>("stop_zapret"),
   zapretStatus: () => call<ZapretStatus>("zapret_status"),

@@ -40,16 +40,22 @@ export interface AutostartState {
   loginEntryPresent: boolean;
 }
 
+export type ZapretEngine = "zapret1" | "zapret2";
+
 export interface Settings {
   language: "ru" | "en" | null;
   theme: "light" | "dark" | "system";
+  engine: ZapretEngine;
   selectedStrategy: string | null;
+  selectedStrategyZapret2: string | null;
   zapretVersion: string | null;
+  zapret2Version: string | null;
   tgVersion: string | null;
   checkUpdatesOnStart: boolean;
   autopilot: AutopilotSettings;
   autostart: AutostartSettings;
   lastSeenChangelogVersion: string | null;
+  zapret2TourSeen: boolean;
 }
 
 /** Result of importing a shareable EasyZapret config JSON. */
@@ -117,9 +123,19 @@ export interface AutopilotEvent {
 export interface ComponentsState {
   zapretInstalled: boolean;
   zapretVersion: string | null;
+  zapret2Installed: boolean;
+  zapret2Version: string | null;
   tgInstalled: boolean;
   tgVersion: string | null;
   dataDir: string;
+}
+
+export interface EngineSwitchResult {
+  engine: ZapretEngine;
+  installed: boolean;
+  serviceReinstalled: boolean;
+  showTour: boolean;
+  settings: Settings;
 }
 
 export interface ZapretStatus {
@@ -171,7 +187,7 @@ export interface ActiveFakesStatus {
 }
 
 export interface UpdateStatus {
-  component: "zapret" | "tgproxy";
+  component: "zapret" | "zapret2" | "tgproxy";
   installed: string | null;
   latest: string | null;
   updateAvailable: boolean;

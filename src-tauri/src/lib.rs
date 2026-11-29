@@ -373,6 +373,8 @@ pub fn run() {
             updates::check_updates,
             updates::check_app_update,
             zapret::strategy::list_strategies,
+            zapret::engine::set_zapret_engine,
+            zapret::engine::dismiss_zapret2_tour,
             zapret::process::start_zapret,
             zapret::process::stop_zapret,
             zapret::service::zapret_status,

@@ -1,10 +1,14 @@
-use crate::paths;
+use crate::zapret::engine::{self, Engine};
 
 /// Creates the user list files winws references but that ship empty/absent in
 /// the release. Mirrors `:load_user_lists` in service.bat — without these,
 /// winws fails with "cannot access ipset file ..." and exits immediately.
 pub fn ensure_user_lists() -> std::io::Result<()> {
-    let lists = paths::zapret_lists_dir();
+    ensure_user_lists_for(engine::active())
+}
+
+pub fn ensure_user_lists_for(engine: Engine) -> std::io::Result<()> {
+    let lists = engine.lists_dir();
     std::fs::create_dir_all(&lists)?;
     for (name, default) in [
         ("ipset-exclude-user.txt", "203.0.113.113/32"),
@@ -32,10 +36,26 @@ pub struct GameFilter {
 }
 
 pub fn game_filter() -> GameFilter {
-    let flag = paths::zapret_utils_dir().join("game_filter.enabled");
-    let mode = std::fs::read_to_string(&flag)
-        .ok()
-        .and_then(|t| t.lines().next().map(|l| l.trim().to_lowercase()))
+    game_filter_for(engine::active())
+}
+
+pub fn game_filter_for(engine: Engine) -> GameFilter {
+    let flag = engine.utils_dir().join("game_filter.enabled");
+    let raw = std::fs::read_to_string(&flag).ok().unwrap_or_default();
+    let mode = raw
+        .lines()
+        .find_map(|line| {
+            let line = line.trim();
+            if line.is_empty() {
+                return None;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("mode") {
+                    return Some(value.trim().to_lowercase());
+                }
+            }
+            Some(line.to_lowercase())
+        })
         .unwrap_or_default();
 
     match mode.as_str() {
@@ -68,7 +88,7 @@ pub fn game_filter() -> GameFilter {
 }
 
 pub fn set_game_filter_mode(mode: &str) -> Result<(), String> {
-    let utils = paths::zapret_utils_dir();
+    let utils = engine::active().utils_dir();
     std::fs::create_dir_all(&utils).map_err(|e| e.to_string())?;
     let flag = utils.join("game_filter.enabled");
     match mode {
@@ -83,11 +103,14 @@ pub fn set_game_filter_mode(mode: &str) -> Result<(), String> {
     }
 }
 
-/// Lists strategy bats from the zapret release dir, excluding service*.bat.
-/// Sorted naturally (digit runs padded), same as Flowseal's picker.
+/// Lists strategy bats from the active engine dir, excluding service*.bat.
 #[tauri::command]
 pub fn list_strategies() -> Result<Vec<String>, String> {
-    let dir = paths::zapret_dir();
+    list_strategies_for(engine::active())
+}
+
+pub fn list_strategies_for(engine: Engine) -> Result<Vec<String>, String> {
+    let dir = engine.root_dir();
     if !dir.exists() {
         return Ok(Vec::new());
     }
@@ -121,23 +144,29 @@ fn natural_key(name: &str) -> String {
     out
 }
 
-/// Extracts the winws.exe argument list from a strategy .bat file.
-///
-/// The bats follow a fixed layout:
-///   start "zapret: ..." /min "%BIN%winws.exe" --arg1 ... ^
-///   --arg2 ... ^
-///   --argN
-/// We join the caret-continued lines, take everything after `winws.exe"`,
-/// tokenize quote-aware and substitute %BIN%/%LISTS%/%GameFilter*% variables.
+/// Extracts the winws / winws2 argument list from a strategy .bat for the
+/// active engine.
 pub fn winws_args(bat_name: &str) -> Result<Vec<String>, String> {
-    let path = paths::zapret_dir().join(bat_name);
+    winws_args_for(engine::active(), bat_name)
+}
+
+pub fn winws_args_for(engine: Engine, bat_name: &str) -> Result<Vec<String>, String> {
+    let path = engine.root_dir().join(bat_name);
     let content = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
 
-    let bin = format!("{}\\", paths::zapret_bin_dir().display());
-    let lists = format!("{}\\", paths::zapret_lists_dir().display());
-    let root = format!("{}\\", paths::zapret_dir().display());
-    parse_winws_args(&content, &bin, &lists, &root, &game_filter())
+    let bin = format!("{}\\", engine.bin_dir().display());
+    let lists = format!("{}\\", engine.lists_dir().display());
+    let root = format!("{}\\", engine.root_dir().display());
+    let lua = format!("{}\\", engine.lua_dir().display());
+    parse_winws_args(
+        &content,
+        &bin,
+        &lists,
+        &root,
+        &lua,
+        &game_filter_for(engine),
+    )
 }
 
 /// Pure parsing core, separated from the filesystem for testability.
@@ -146,13 +175,17 @@ fn parse_winws_args(
     bin: &str,
     lists: &str,
     root: &str,
+    lua: &str,
     gf: &GameFilter,
 ) -> Result<Vec<String>, String> {
     let lines: Vec<&str> = content.lines().collect();
     let start_idx = lines
         .iter()
-        .position(|l| l.to_lowercase().contains("winws.exe"))
-        .ok_or("winws.exe launch line not found in strategy file")?;
+        .position(|l| {
+            let lower = l.to_lowercase();
+            lower.contains("winws2.exe") || lower.contains("winws.exe")
+        })
+        .ok_or("winws.exe / winws2.exe launch line not found in strategy file")?;
 
     // Join continuation lines (trailing ^)
     let mut joined = String::new();
@@ -168,10 +201,16 @@ fn parse_winws_args(
         idx += 1;
     }
 
-    // Everything after `winws.exe"` is the argument list.
+    // Prefer winws2.exe so we do not truncate on a partial winws.exe match.
     let lower = joined.to_lowercase();
-    let pos = lower.find("winws.exe").ok_or("winws.exe not found")?;
-    let mut rest = &joined[pos + "winws.exe".len()..];
+    let (marker, marker_len) = if let Some(pos) = lower.find("winws2.exe") {
+        (pos, "winws2.exe".len())
+    } else if let Some(pos) = lower.find("winws.exe") {
+        (pos, "winws.exe".len())
+    } else {
+        return Err("winws.exe / winws2.exe not found".into());
+    };
+    let mut rest = &joined[marker + marker_len..];
     rest = rest.strip_prefix('"').unwrap_or(rest);
 
     let tokens = tokenize(rest);
@@ -180,6 +219,7 @@ fn parse_winws_args(
         .map(|t| {
             t.replace("%BIN%", bin)
                 .replace("%LISTS%", lists)
+                .replace("%LUA%", lua)
                 .replace("%~dp0", root)
                 .replace("%GameFilterTCP%", &gf.tcp)
                 .replace("%GameFilterUDP%", &gf.udp)
@@ -246,6 +286,8 @@ mod tests {
     // Real fragment of Flowseal's general.bat (1.9.9a), shortened.
     const GENERAL_BAT: &str = "@echo off\r\nchcp 65001 > nul\r\n\r\ncd /d \"%~dp0\"\r\nset \"BIN=%~dp0bin\\\"\r\nset \"LISTS=%~dp0lists\\\"\r\n\r\nstart \"zapret: %~n0\" /min \"%BIN%winws.exe\" --wf-tcp=80,443,%GameFilterTCP% --wf-udp=443,%GameFilterUDP% ^\r\n--filter-udp=443 --hostlist=\"%LISTS%list-general.txt\" --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fake-quic=\"%BIN%quic_initial_www_google_com.bin\" --new ^\r\n--filter-tcp=80,443 --hostlist=\"%LISTS%list-general-user.txt\" --dpi-desync=multisplit --dpi-desync-split-pos=1\r\n";
 
+    const GENERAL_V2_BAT: &str = "@echo off\r\nset \"BIN=%~dp0bin\\\"\r\nset \"LISTS=%~dp0lists\\\"\r\nset \"LUA=%~dp0lua\\\"\r\nstart \"zapret: %~n0\" /min \"%BIN%winws2.exe\" --wf-tcp-out=80,443,%GameFilterTCP% --wf-udp-out=443,%GameFilterUDP% ^\r\n--lua-init=@\"%LUA%blobs.lua\" ^\r\n--lua-init=@\"%LUA%zapret-lib.lua\" ^\r\n--filter-udp=443 --hostlist=\"%LISTS%list-general.txt\" --lua-desync=fake:blob=quic_google:repeats=6\r\n";
+
     #[test]
     fn parses_general_bat() {
         let gf = GameFilter {
@@ -258,6 +300,7 @@ mod tests {
             "C:\\EasyZapret\\zapret\\bin\\",
             "C:\\EasyZapret\\zapret\\lists\\",
             "C:\\EasyZapret\\zapret\\",
+            "C:\\EasyZapret\\zapret\\lua\\",
             &gf,
         )
         .unwrap();
@@ -270,11 +313,31 @@ mod tests {
             &"--dpi-desync-fake-quic=C:\\EasyZapret\\zapret\\bin\\quic_initial_www_google_com.bin"
                 .to_string()
         ));
-        // caret continuation tokens must not leak into args
         assert!(!args.iter().any(|a| a == "^"));
-        // both --new sections are preserved
         assert_eq!(args.iter().filter(|a| *a == "--new").count(), 1);
         assert_eq!(args.last().unwrap(), "--dpi-desync-split-pos=1");
+    }
+
+    #[test]
+    fn parses_zapret2_bat_with_lua() {
+        let gf = GameFilter {
+            mode: "off".into(),
+            tcp: "12".into(),
+            udp: "12".into(),
+        };
+        let args = parse_winws_args(
+            GENERAL_V2_BAT,
+            "C:\\EasyZapret\\zapret2\\bin\\",
+            "C:\\EasyZapret\\zapret2\\lists\\",
+            "C:\\EasyZapret\\zapret2\\",
+            "C:\\EasyZapret\\zapret2\\lua\\",
+            &gf,
+        )
+        .unwrap();
+
+        assert_eq!(args[0], "--wf-tcp-out=80,443,12");
+        assert!(args.contains(&"--lua-init=@C:\\EasyZapret\\zapret2\\lua\\blobs.lua".to_string()));
+        assert!(args.iter().any(|a| a.starts_with("--lua-desync=")));
     }
 
     #[test]
@@ -284,7 +347,7 @@ mod tests {
             tcp: "1024-65535".into(),
             udp: "1024-65535".into(),
         };
-        let args = parse_winws_args(GENERAL_BAT, "B\\", "L\\", "R\\", &gf).unwrap();
+        let args = parse_winws_args(GENERAL_BAT, "B\\", "L\\", "R\\", "Lua\\", &gf).unwrap();
         assert_eq!(args[0], "--wf-tcp=80,443,1024-65535");
         assert_eq!(args[1], "--wf-udp=443,1024-65535");
     }

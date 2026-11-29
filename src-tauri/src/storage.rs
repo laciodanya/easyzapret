@@ -851,17 +851,23 @@ mod windows {
         let Ok(image) = key.get_value::<String, _>("ImagePath") else {
             return false;
         };
-        let expected = data_root
-            .join("zapret")
-            .join("bin")
-            .join("winws.exe")
-            .to_string_lossy()
-            .replace('/', "\\")
-            .to_ascii_lowercase();
         let image = image.trim().replace('/', "\\").to_ascii_lowercase();
-        image.starts_with(&format!("\"{expected}\""))
-            || image == expected
-            || image.starts_with(&format!("{expected} "))
+        for (folder, exe) in [("zapret", "winws.exe"), ("zapret2", "winws2.exe")] {
+            let expected = data_root
+                .join(folder)
+                .join("bin")
+                .join(exe)
+                .to_string_lossy()
+                .replace('/', "\\")
+                .to_ascii_lowercase();
+            if image.starts_with(&format!("\"{expected}\""))
+                || image == expected
+                || image.starts_with(&format!("{expected} "))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn service_start_type() -> u32 {

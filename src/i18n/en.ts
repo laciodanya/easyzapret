@@ -115,18 +115,25 @@ export default {
     done: "Got it",
     step1Title: "Beta next to the old Zapret",
     step1Body:
-      "This toggle flips the engine. Zapret 1 stays the default. You can turn the beta on and off whenever you want.",
-    step2Title: "Different strategies",
+      "This toggle flips the bypass engine.\n\nDefault is Zapret 1 (winws). Zapret 2 is the Flowseal beta on winws2 + Lua. Both trees sit side by side — you can’t run them together because there’s only one WinDivert.",
+    step2Title: "Strategies from the Zapret 2 folder",
     step2Body:
-      "The strategy list comes from the Zapret 2 folder. New options like YouTube WS show up here — try them if videos won’t load.",
+      "The strategy list is read from C:\\EasyZapret\\zapret2.\n\nYou’ll see different bats (including YouTube WS / ALT). The Zapret 2 selection is stored separately from Zapret 1, so switching back keeps your old choice.",
     step3Title: "Service tab",
     step3Body:
-      "Service install, Game Filter and lists work as before, but the files now live under C:\\EasyZapret\\zapret2.",
-    step4Title: "Tests and Autopilot",
+      "The Windows service is still named zapret, but it points at winws2.\n\nGame Filter, IPSet (none / loaded / any) and list auto-update write into zapret2\\utils and zapret2\\lists — not the old folder. After an engine switch the toggles reload from the active tree.",
+    step4Title: "Tests tab",
     step4Body:
-      "Strategy tests and Autopilot follow the active engine. After switching, run a fresh test.",
-    step5Title: "How to go back",
-    step5Body: "Turn off Zapret 2 on Home — Zapret 1 returns, and the beta stays installed.",
+      "Strategy tests launch the active engine’s bats the same way Flowseal’s utility does (cmd /c from the zapret2 root).\n\nAfter switching to Zapret 2, run the tests again — Zapret 1 results don’t carry over.",
+    step5Title: "Lists tab",
+    step5Body:
+      "Editable list-*-user.txt and ipset files live in C:\\EasyZapret\\zapret2\\lists.\n\nOn first beta install, user lists are copied from Zapret 1 as a starting point — edits stay independent after that.",
+    step6Title: "Autopilot",
+    step6Body:
+      "Autopilot also follows the active engine and its strategies.\n\nIf it used to run on Zapret 1, open Autopilot after switching and confirm the selected strategies exist under zapret2.",
+    step7Title: "How to go back to Zapret 1",
+    step7Body:
+      "Turn off Zapret 2 on Home — Zapret 1 comes back, and the zapret2 folder stays on disk.\n\nYou can enable the beta again anytime without reinstalling.",
   },
   updates: {
     check: "Check for updates",

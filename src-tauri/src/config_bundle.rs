@@ -5,7 +5,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::paths;
 use crate::settings::{self, Settings};
 use crate::util;
 use crate::zapret::{self, strategy};
@@ -62,7 +61,7 @@ pub struct ConfigImportResult {
 }
 
 fn read_list_file(name: &str) -> Option<String> {
-    let path = paths::zapret_lists_dir().join(name);
+    let path = zapret::engine::active().lists_dir().join(name);
     std::fs::read_to_string(path).ok()
 }
 
@@ -70,7 +69,7 @@ fn write_list_file(name: &str, content: &str) -> Result<(), String> {
     if !LIST_FILES.contains(&name) {
         return Err(format!("list file is not allowed in config: {name}"));
     }
-    let dir = paths::zapret_lists_dir();
+    let dir = zapret::engine::active().lists_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     util::atomic_write(&dir.join(name), content.as_bytes())
 }

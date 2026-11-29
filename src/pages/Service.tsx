@@ -106,10 +106,12 @@ export function ServicePage() {
     }
   }
 
+  // Reload filters/fakes whenever the active engine changes — each tree has
+  // its own game_filter.enabled / ipset-all.txt / bin fakes.
   useEffect(() => {
     void loadServiceSettings();
     void loadFakes();
-  }, []);
+  }, [engine]);
 
   // Results land far below the fold, so bring them into view as soon as they exist.
   useEffect(() => {

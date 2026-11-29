@@ -233,7 +233,7 @@ export function TestsPage() {
     : runs;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" data-tour="tests-panel">
       <Panel title={t("tests.runTitle")} padded>
         <div className="space-y-5">
           <Field label={t("tests.mode")}>

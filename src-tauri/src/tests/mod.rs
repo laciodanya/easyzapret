@@ -41,7 +41,10 @@ struct StandardTarget {
 /// falling back to the same defaults the PowerShell script uses.
 fn load_targets() -> Vec<StandardTarget> {
     let mut targets = Vec::new();
-    if let Ok(content) = std::fs::read_to_string(paths::zapret_utils_dir().join("targets.txt")) {
+    let targets_path = crate::zapret::engine::active()
+        .utils_dir()
+        .join("targets.txt");
+    if let Ok(content) = std::fs::read_to_string(targets_path) {
         for line in content.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -80,6 +83,18 @@ fn load_targets() -> Vec<StandardTarget> {
     targets
 }
 
+/// Polls until the active engine exe is running, matching Flowseal Wait-WinwsReady.
+async fn wait_engine_ready(max_wait: std::time::Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + max_wait;
+    while tokio::time::Instant::now() < deadline {
+        if crate::zapret::process::winws_running() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    crate::zapret::process::winws_running()
+}
+
 fn convert_target(name: &str, value: &str) -> StandardTarget {
     if let Some(ip) = value.strip_prefix("PING:") {
         StandardTarget {
@@ -106,11 +121,17 @@ fn convert_target(name: &str, value: &str) -> StandardTarget {
 /// One curl HTTP/TLS probe; returns OK | UNSUP | SSL | ERROR.
 async fn curl_probe(url: &str, proto_args: &[&str]) -> String {
     let mut cmd = crate::util::hidden_command_async(curl_bin());
+    // Flowseal's test zapret.ps1 isolates probes from the system proxy.
     cmd.args([
+        "-q",
+        "--noproxy",
+        "*",
         "-I",
         "-s",
         "-m",
         &CURL_TIMEOUT_SECS.to_string(),
+        "--connect-timeout",
+        "2",
         "-o",
         devnull(),
         "-w",
@@ -397,10 +418,15 @@ async fn run_dpi_target(
     ] {
         let mut cmd = crate::util::hidden_command_async(curl_bin());
         cmd.args([
+            "-q",
+            "--noproxy",
+            "*",
             "--range",
             &format!("0-{}", DPI_RANGE_BYTES - 1),
             "-m",
             &CURL_TIMEOUT_SECS.to_string(),
+            "--connect-timeout",
+            "2",
             "-w",
             "%{http_code} %{size_upload} %{size_download} %{time_total}",
             "-o",
@@ -475,11 +501,15 @@ async fn run_dpi_target(
 // ---------------- ipset helpers (parity with the PS script) ----------------
 
 fn ipset_test_backup() -> std::path::PathBuf {
-    paths::zapret_lists_dir().join("ipset-all.test-backup.txt")
+    crate::zapret::engine::active()
+        .lists_dir()
+        .join("ipset-all.test-backup.txt")
 }
 
 fn ipset_switch_to_any() -> bool {
-    let file = paths::zapret_lists_dir().join("ipset-all.txt");
+    let file = crate::zapret::engine::active()
+        .lists_dir()
+        .join("ipset-all.txt");
     if crate::zapret::service::ipset_mode() == "any" {
         return false;
     }
@@ -493,7 +523,9 @@ fn ipset_switch_to_any() -> bool {
 fn ipset_restore() {
     let backup = ipset_test_backup();
     if backup.exists() {
-        let file = paths::zapret_lists_dir().join("ipset-all.txt");
+        let file = crate::zapret::engine::active()
+            .lists_dir()
+            .join("ipset-all.txt");
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::rename(&backup, &file);
     }
@@ -564,22 +596,24 @@ async fn run_tests_inner(
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
     let was_running_strategy = crate::util::lock_mutex(&state.current_strategy).clone();
-    if crate::zapret::process::winws_running() && was_running_strategy.is_none() {
+    if crate::zapret::process::any_engine_exe_running() && was_running_strategy.is_none() {
         return Err(
-            "winws.exe is already running outside this EasyZapret session; stop it before testing strategies"
+            "winws/winws2 is already running outside this EasyZapret session; stop it before testing strategies"
                 .into(),
         );
     }
 
+    let engine = crate::zapret::engine::active();
     logs::append(
         "tests",
         &format!(
-            "=== Test run started: mode={mode}, services={service_ids:?}, configs={configs:?} ==="
+            "=== Test run started: engine={}, mode={mode}, services={service_ids:?}, configs={configs:?} ===",
+            engine.as_str()
         ),
     );
 
     // winws references *-user.txt lists that the release does not ship.
-    let _ = strategy::ensure_user_lists();
+    let _ = strategy::ensure_user_lists_for(engine);
 
     // DPI tests are only meaningful with ipset switched to "any" (PS parity).
     let mut ipset_switched = false;
@@ -654,28 +688,49 @@ async fn run_tests_inner(
         );
         logs::append("tests", &format!("--- Config: {config} ---"));
 
-        // Fresh start for each config.
-        crate::zapret::process::kill_all_winws();
+        // Fresh start for each config — kill both engines so WinDivert is free.
+        crate::zapret::process::force_kill_engine_exes();
+        crate::zapret::process::wait_for_engine_exes_exit(std::time::Duration::from_secs(4));
 
-        let args = match strategy::winws_args(config) {
-            Ok(a) => a,
-            Err(e) => {
-                logs::append("tests", &format!("{config}: cannot parse strategy: {e}"));
-                emit(
-                    app,
-                    json!({ "kind": "config-done", "config": config, "ok": 0, "fail": 0, "error": e }),
-                );
-                continue;
+        let engine = crate::zapret::engine::active();
+        let bat_path = engine.root_dir().join(config);
+        if !bat_path.is_file() {
+            let e = format!("strategy file missing: {}", bat_path.display());
+            logs::append("tests", &format!("{config}: {e}"));
+            emit(
+                app,
+                json!({ "kind": "config-done", "config": config, "ok": 0, "fail": 0, "error": e }),
+            );
+            continue;
+        }
+
+        // Flowseal's test zapret.ps1 launches the bat via `cmd /c` from the
+        // engine root so GameFilter / %LUA% / start "…" match service.bat.
+        let child = {
+            #[cfg(windows)]
+            {
+                crate::util::hidden_command("cmd.exe")
+                    .args(["/c", &bat_path.to_string_lossy()])
+                    .current_dir(engine.root_dir())
+                    .env("NO_UPDATE_CHECK", "1")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+            }
+            #[cfg(not(windows))]
+            {
+                // Non-Windows: fall back to parsed args (CI / unit paths).
+                match strategy::winws_args(config) {
+                    Ok(args) => crate::util::hidden_command(&engine.exe_path().to_string_lossy())
+                        .args(&args)
+                        .current_dir(engine.bin_dir())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn(),
+                    Err(e) => Err(std::io::Error::new(std::io::ErrorKind::Other, e)),
+                }
             }
         };
-        let engine = crate::zapret::engine::active();
-        let exe = engine.exe_path();
-        let child = crate::util::hidden_command(&exe.to_string_lossy())
-            .args(&args)
-            .current_dir(engine.bin_dir())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
@@ -687,9 +742,22 @@ async fn run_tests_inner(
             }
         };
 
-        // Give winws time to initialize (PS waits 5s; the quick tests need less).
-        let warmup = if mode == "service" { 3 } else { 5 };
-        tokio::time::sleep(std::time::Duration::from_secs(warmup)).await;
+        // Wait until the active engine process is actually up (PS Wait-WinwsReady).
+        let ready = wait_engine_ready(std::time::Duration::from_secs(5)).await;
+        if !ready {
+            let _ = child.kill();
+            let _ = child.wait();
+            crate::zapret::process::force_kill_engine_exes();
+            let e = format!("{} process not found after start", engine.exe_name());
+            logs::append("tests", &format!("{config}: {e}"));
+            emit(
+                app,
+                json!({ "kind": "config-done", "config": config, "ok": 0, "fail": 0, "error": e }),
+            );
+            continue;
+        }
+        // Extra settle after the process appears (PS sleeps 300ms).
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
         let mut ok_count = 0usize;
         let mut fail_count = 0usize;
@@ -772,7 +840,8 @@ async fn run_tests_inner(
 
         let _ = child.kill();
         let _ = child.wait();
-        crate::zapret::process::kill_all_winws();
+        crate::zapret::process::force_kill_engine_exes();
+        crate::zapret::process::wait_for_engine_exes_exit(std::time::Duration::from_secs(4));
 
         // Per-service tally for the comparison table (quick service tests only).
         let mut groups: std::collections::BTreeMap<String, (usize, usize)> =

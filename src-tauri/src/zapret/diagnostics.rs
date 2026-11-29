@@ -156,7 +156,11 @@ pub fn run_diagnostics() -> Vec<DiagItem> {
         }
 
         // WinDivert64.sys present
-        if paths::zapret_bin_dir().join("WinDivert64.sys").exists() {
+        if super::engine::active()
+            .bin_dir()
+            .join("WinDivert64.sys")
+            .exists()
+        {
             out.push(item("windivert_sys", "ok", ""));
         } else {
             out.push(item(

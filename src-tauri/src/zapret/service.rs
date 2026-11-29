@@ -96,7 +96,7 @@ pub async fn check_data_updates() -> Vec<DataUpdateStatus> {
     let mut result = Vec::with_capacity(2);
     match download_flowseal_file("ipset-service.txt").await {
         Ok(remote) => {
-            let list = paths::zapret_lists_dir();
+            let list = super::engine::active().lists_dir();
             let current = if ipset_mode() == "loaded" {
                 std::fs::read_to_string(list.join("ipset-all.txt")).ok()
             } else {
@@ -273,7 +273,10 @@ pub fn zapret_status(state: State<'_, AppState>) -> ZapretStatus {
         service_state,
         service_strategy: registry_strategy(),
         windivert_state: query_service_state("WinDivert"),
-        windivert_sys_present: paths::zapret_bin_dir().join("WinDivert64.sys").exists(),
+        windivert_sys_present: super::engine::active()
+            .bin_dir()
+            .join("WinDivert64.sys")
+            .exists(),
     }
 }
 
@@ -545,7 +548,7 @@ pub struct ServiceSettings {
 /// IPSet mode is encoded in lists/ipset-all.txt content (service.bat logic):
 /// empty file -> "any", dummy 203.0.113.113/32 -> "none", otherwise "loaded".
 pub fn ipset_mode() -> String {
-    let file = paths::zapret_lists_dir().join("ipset-all.txt");
+    let file = super::engine::active().lists_dir().join("ipset-all.txt");
     let Ok(content) = std::fs::read_to_string(&file) else {
         return "none".into();
     };
@@ -564,7 +567,8 @@ pub fn get_service_settings() -> ServiceSettings {
     ServiceSettings {
         game_filter_mode: strategy::game_filter().mode,
         ipset_mode: ipset_mode(),
-        auto_update_check: paths::zapret_utils_dir()
+        auto_update_check: super::engine::active()
+            .utils_dir()
             .join("check_updates.enabled")
             .exists(),
     }
@@ -582,7 +586,7 @@ pub fn set_game_filter(mode: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn set_ipset_mode(mode: String) -> Result<(), String> {
-    let lists = paths::zapret_lists_dir();
+    let lists = super::engine::active().lists_dir();
     std::fs::create_dir_all(&lists).map_err(|e| e.to_string())?;
     let file = lists.join("ipset-all.txt");
     let backup = lists.join("ipset-all.txt.backup");
@@ -625,7 +629,7 @@ pub fn set_ipset_mode(mode: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn set_auto_update_check(enabled: bool) -> Result<(), String> {
-    let utils = paths::zapret_utils_dir();
+    let utils = super::engine::active().utils_dir();
     std::fs::create_dir_all(&utils).map_err(|e| e.to_string())?;
     let flag = utils.join("check_updates.enabled");
     if enabled {
@@ -643,7 +647,7 @@ pub async fn update_ipset_list() -> Result<(), String> {
     if !body.lines().any(|line| line.trim().contains('/')) {
         return Err("downloaded IPSet list contains no network entries".into());
     }
-    let lists = paths::zapret_lists_dir();
+    let lists = super::engine::active().lists_dir();
     std::fs::create_dir_all(&lists).map_err(|e| e.to_string())?;
     let destination = if ipset_mode() == "loaded" {
         lists.join("ipset-all.txt")
@@ -888,7 +892,7 @@ fn match_active_fake(
 /// Mirrors FlowSeal service.bat menu item 7.
 #[tauri::command]
 pub fn get_active_fakes() -> Result<ActiveFakesStatus, String> {
-    let bin = paths::zapret_bin_dir();
+    let bin = super::engine::active().bin_dir();
     let files = list_fake_bin_names(&bin)?;
     let discord_current = match_active_fake(&bin, ACTIVE_DISCORD_FAKE, &files);
     let game_current = match_active_fake(&bin, ACTIVE_GAME_FAKE, &files);
@@ -903,7 +907,7 @@ pub fn get_active_fakes() -> Result<ActiveFakesStatus, String> {
 /// `kind` is `discord` or `game`; `file` is the basename without `.bin`.
 #[tauri::command]
 pub fn set_active_fake(kind: String, file: String) -> Result<ActiveFakesStatus, String> {
-    let bin = paths::zapret_bin_dir();
+    let bin = super::engine::active().bin_dir();
     let files = list_fake_bin_names(&bin)?;
     let stem = file
         .trim()

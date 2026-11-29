@@ -1,14 +1,19 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { useStore } from "../lib/store";
+import { useStore, type ZapretTab } from "../lib/store";
 import { Button } from "./ui";
+
+type TourGo = {
+  page: "home" | "zapret" | "autopilot";
+  tab?: ZapretTab;
+};
 
 type TourStep = {
   anchor: string;
   titleKey: string;
   bodyKey: string;
-  go?: "zapret" | "autopilot" | "home";
+  go: TourGo;
 };
 
 const STEPS: TourStep[] = [
@@ -16,38 +21,53 @@ const STEPS: TourStep[] = [
     anchor: "engine-toggle",
     titleKey: "zapret2Tour.step1Title",
     bodyKey: "zapret2Tour.step1Body",
-    go: "home",
+    go: { page: "home" },
   },
   {
     anchor: "strategy-picker",
     titleKey: "zapret2Tour.step2Title",
     bodyKey: "zapret2Tour.step2Body",
-    go: "home",
+    go: { page: "home" },
   },
   {
-    anchor: "nav-zapret",
+    anchor: "service-panel",
     titleKey: "zapret2Tour.step3Title",
     bodyKey: "zapret2Tour.step3Body",
-    go: "zapret",
+    go: { page: "zapret", tab: "service" },
+  },
+  {
+    anchor: "tests-panel",
+    titleKey: "zapret2Tour.step4Title",
+    bodyKey: "zapret2Tour.step4Body",
+    go: { page: "zapret", tab: "tests" },
+  },
+  {
+    anchor: "lists-panel",
+    titleKey: "zapret2Tour.step5Title",
+    bodyKey: "zapret2Tour.step5Body",
+    go: { page: "zapret", tab: "lists" },
   },
   {
     anchor: "nav-autopilot",
-    titleKey: "zapret2Tour.step4Title",
-    bodyKey: "zapret2Tour.step4Body",
-    go: "autopilot",
+    titleKey: "zapret2Tour.step6Title",
+    bodyKey: "zapret2Tour.step6Body",
+    go: { page: "autopilot" },
   },
   {
     anchor: "engine-toggle",
-    titleKey: "zapret2Tour.step5Title",
-    bodyKey: "zapret2Tour.step5Body",
-    go: "home",
+    titleKey: "zapret2Tour.step7Title",
+    bodyKey: "zapret2Tour.step7Body",
+    go: { page: "home" },
   },
 ];
 
 function rectFor(anchor: string): DOMRect | null {
   const el = document.querySelector(`[data-tour="${anchor}"]`);
   if (!(el instanceof HTMLElement)) return null;
-  return el.getBoundingClientRect();
+  // Skip zero-size / not-yet-laid-out nodes (common right after a page switch).
+  const rect = el.getBoundingClientRect();
+  if (rect.width < 2 || rect.height < 2) return null;
+  return rect;
 }
 
 export function Zapret2Tour({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -67,20 +87,42 @@ export function Zapret2Tour({ open, onClose }: { open: boolean; onClose: () => v
       return;
     }
     const target = STEPS[step];
-    if (target.go === "zapret") {
-      setPage("zapret");
-      setZapretTab("service");
-    } else if (target.go === "autopilot") {
-      setPage("autopilot");
-    } else {
-      setPage("home");
+    setPage(target.go.page);
+    if (target.go.tab) {
+      setZapretTab(target.go.tab);
     }
-    const sync = () => setHole(rectFor(target.anchor));
-    const timer = window.setTimeout(sync, 80);
-    window.addEventListener("resize", sync);
+    setHole(null);
+
+    let cancelled = false;
+    let attempts = 0;
+    let timer = 0;
+
+    const sync = () => {
+      if (cancelled) return;
+      const rect = rectFor(target.anchor);
+      if (rect) {
+        setHole(rect);
+        return;
+      }
+      attempts += 1;
+      // Retry while React mounts the Zapret tab content after navigation.
+      if (attempts < 40) {
+        timer = window.setTimeout(sync, 50);
+      } else {
+        setHole(null);
+      }
+    };
+
+    timer = window.setTimeout(sync, 60);
+    const onResize = () => {
+      const rect = rectFor(target.anchor);
+      if (rect) setHole(rect);
+    };
+    window.addEventListener("resize", onResize);
     return () => {
+      cancelled = true;
       window.clearTimeout(timer);
-      window.removeEventListener("resize", sync);
+      window.removeEventListener("resize", onResize);
     };
   }, [open, step, setPage, setZapretTab]);
 
@@ -91,7 +133,7 @@ export function Zapret2Tour({ open, onClose }: { open: boolean; onClose: () => v
       top: Math.max(12, hole.top - pad),
       left: Math.max(12, hole.left - pad),
       width: hole.width + pad * 2,
-      height: hole.height + pad * 2,
+      height: Math.min(hole.height + pad * 2, window.innerHeight - 24),
     };
   }, [hole]);
 
@@ -100,12 +142,12 @@ export function Zapret2Tour({ open, onClose }: { open: boolean; onClose: () => v
   const cardStyle = spotlight
     ? {
         top: Math.min(
-          window.innerHeight - 220,
-          Math.max(16, spotlight.top + spotlight.height + 16),
+          window.innerHeight - 260,
+          Math.max(16, spotlight.top + Math.min(spotlight.height, 120) + 16),
         ),
-        left: Math.min(window.innerWidth - 360, Math.max(16, spotlight.left)),
+        left: Math.min(window.innerWidth - 380, Math.max(16, spotlight.left)),
       }
-    : { top: "30%", left: "50%", transform: "translateX(-50%)" };
+    : { top: "28%", left: "50%", transform: "translateX(-50%)" };
 
   return createPortal(
     <div className="fixed inset-0 z-[80]" role="dialog" aria-modal="true">
@@ -122,14 +164,16 @@ export function Zapret2Tour({ open, onClose }: { open: boolean; onClose: () => v
         />
       )}
       <div
-        className="absolute w-[min(340px,calc(100vw-32px))] rounded-modal border border-line bg-panel p-4 shadow-[var(--shadow-modal)]"
+        className="absolute w-[min(380px,calc(100vw-32px))] rounded-modal border border-line bg-panel p-4 shadow-[var(--shadow-modal)]"
         style={cardStyle as CSSProperties}
       >
         <div className="mb-1 text-xs text-muted">
           {t("zapret2Tour.progress", { current: step + 1, total: STEPS.length })}
         </div>
         <h2 className="text-base font-semibold text-fg">{t(current.titleKey)}</h2>
-        <p className="mt-2 text-sm leading-relaxed text-muted">{t(current.bodyKey)}</p>
+        <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-muted">
+          {t(current.bodyKey)}
+        </p>
         <div className="mt-4 flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>
             {t("zapret2Tour.skip")}

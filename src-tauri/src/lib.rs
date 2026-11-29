@@ -169,7 +169,10 @@ fn get_status(app: AppHandle, state: State<'_, AppState>) -> FullStatus {
         service_state: cache.zapret_service.clone(),
         service_strategy: cache.zapret_service_strategy.clone(),
         windivert_state: cache.windivert_service.clone(),
-        windivert_sys_present: paths::zapret_bin_dir().join("WinDivert64.sys").exists(),
+        windivert_sys_present: zapret::engine::active()
+            .bin_dir()
+            .join("WinDivert64.sys")
+            .exists(),
     };
 
     let tg = tg_proxy::tg_status_cached(cache.tg_running);
@@ -211,7 +214,7 @@ const EDITABLE_LISTS: &[&str] = &[
 
 #[tauri::command]
 fn read_user_lists() -> UserLists {
-    let dir = paths::zapret_lists_dir();
+    let dir = zapret::engine::active().lists_dir();
     let files = EDITABLE_LISTS
         .iter()
         .map(|name| {
@@ -231,7 +234,7 @@ fn save_user_list(name: String, content: String) -> Result<(), String> {
     if !EDITABLE_LISTS.contains(&name.as_str()) {
         return Err(format!("not an editable list: {name}"));
     }
-    let dir = paths::zapret_lists_dir();
+    let dir = zapret::engine::active().lists_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     std::fs::write(dir.join(&name), content).map_err(|e| e.to_string())?;
     logs::append("app", &format!("User list saved: {name}"));

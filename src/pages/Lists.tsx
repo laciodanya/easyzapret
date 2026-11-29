@@ -48,7 +48,7 @@ export function ListsPage() {
   const hint = t(`lists.hint.${active}`, { defaultValue: "" });
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" data-tour="lists-panel">
       <div className="flex flex-wrap gap-1.5">
         {files.map((f) => (
           <button

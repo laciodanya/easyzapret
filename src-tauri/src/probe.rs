@@ -48,6 +48,9 @@ pub async fn http(url: &str, timeout_secs: u64) -> HttpProbe {
     let secs = timeout_secs.to_string();
     let mut cmd = crate::util::hidden_command_async(curl_bin());
     cmd.args([
+        "-q",
+        "--noproxy",
+        "*",
         "-I",
         "-s",
         "--show-error",
@@ -132,6 +135,9 @@ pub async fn bulk(host: &str, payload: &Path, timeout_secs: u64) -> BulkProbe {
     let secs = timeout_secs.to_string();
     let mut cmd = crate::util::hidden_command_async(curl_bin());
     cmd.args([
+        "-q",
+        "--noproxy",
+        "*",
         "--range",
         &format!("0-{}", BULK_BYTES - 1),
         "-m",

@@ -1,4 +1,5 @@
 const PATHS = {
+  globe: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18 M3 12h18 M12 3c-4.9 4.6-4.9 13.4 0 18 4.9-4.6 4.9-13.4 0-18",
   home: "M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z",
   shield: "M12 3 4 6v6c0 4.5 3.2 7.8 8 9 4.8-1.2 8-4.5 8-9V6z M9 12l2 2 4-4",
   activity: "M3 12h4l3-8 4 16 3-8h4",
@@ -30,6 +31,7 @@ const PATHS = {
   stop: "M6 6h12v12H6z",
   play: "M7 5v14l12-7z",
   minus: "M5 12h14",
+  plus: "M5 12h14 M12 5v14",
   square: "M5 5h14v14H5z",
   restore: "M8 8h11v11H8z M5 16V5h11",
 } as const;

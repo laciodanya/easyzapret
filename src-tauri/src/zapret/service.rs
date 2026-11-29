@@ -162,7 +162,47 @@ pub struct ZapretStatus {
     pub windivert_sys_present: bool,
 }
 
-/// Parses `sc query <name>` output and returns the STATE value (e.g. RUNNING).
+#[cfg(windows)]
+use windows_sys::Win32::System::Services::*;
+
+#[cfg(windows)]
+struct ServiceHandle(SC_HANDLE);
+
+#[cfg(windows)]
+impl Drop for ServiceHandle {
+    fn drop(&mut self) {
+        unsafe { CloseServiceHandle(self.0) };
+    }
+}
+
+#[cfg(windows)]
+impl ServiceHandle {
+    fn manager() -> Result<Self, u32> {
+        let raw = unsafe { OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT) };
+        if raw.is_null() {
+            Err(unsafe { windows_sys::Win32::Foundation::GetLastError() })
+        } else {
+            Ok(Self(raw))
+        }
+    }
+
+    fn open(&self, name: &str, access: u32) -> Result<Option<Self>, u32> {
+        let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let raw = unsafe { OpenServiceW(self.0, name.as_ptr(), access) };
+        if raw.is_null() {
+            let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            if error == windows_sys::Win32::Foundation::ERROR_SERVICE_DOES_NOT_EXIST {
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        } else {
+            Ok(Some(Self(raw)))
+        }
+    }
+}
+
+/// Service state is a numeric SCM value, independent of the Windows UI language.
 pub fn query_service_state(name: &str) -> Option<String> {
     #[cfg(not(windows))]
     {
@@ -171,20 +211,25 @@ pub fn query_service_state(name: &str) -> Option<String> {
     }
     #[cfg(windows)]
     {
-        let (ok, out) = run_capture("sc", &["query", name]);
-        if !ok && !out.to_uppercase().contains("STATE") {
+        let service = ServiceHandle::manager()
+            .ok()?
+            .open(name, SERVICE_QUERY_STATUS)
+            .ok()??;
+        let mut status = unsafe { std::mem::zeroed() };
+        if unsafe { QueryServiceStatus(service.0, &mut status) } == 0 {
             return None;
         }
-        for line in out.lines() {
-            let upper = line.to_uppercase();
-            if upper.contains("STATE") {
-                // "        STATE              : 4  RUNNING"
-                let tail = line.split(':').nth(1)?.trim();
-                let word = tail.split_whitespace().last()?.to_string();
-                return Some(word);
-            }
-        }
-        None
+        let state = match status.dwCurrentState {
+            SERVICE_STOPPED => "STOPPED",
+            SERVICE_START_PENDING => "START_PENDING",
+            SERVICE_STOP_PENDING => "STOP_PENDING",
+            SERVICE_RUNNING => "RUNNING",
+            SERVICE_CONTINUE_PENDING => "CONTINUE_PENDING",
+            SERVICE_PAUSE_PENDING => "PAUSE_PENDING",
+            SERVICE_PAUSED => "PAUSED",
+            _ => "UNKNOWN",
+        };
+        Some(state.into())
     }
 }
 
@@ -229,6 +274,7 @@ pub fn service_strategy() -> Option<String> {
 /// Starts an already installed zapret service without recreating it or
 /// changing the strategy stored in its service command line.
 pub fn start_installed_service() -> Result<(), String> {
+    let _transition = crate::vpn::without_vpn()?;
     #[cfg(not(windows))]
     {
         Err("Windows only".into())
@@ -299,6 +345,7 @@ pub fn tcp_enable() {
 /// the "zapret" service with start=auto and remember the strategy in registry.
 #[tauri::command]
 pub fn install_zapret_service(strategy_file: String) -> Result<(), String> {
+    let _transition = crate::vpn::without_vpn()?;
     #[cfg(not(windows))]
     {
         let _ = strategy_file;
@@ -921,4 +968,102 @@ pub fn set_active_fake(kind: String, file: String) -> Result<ActiveFakesStatus, 
         &format!("Active fake {active_name} <- {stem}.bin (restart zapret to apply)"),
     );
     get_active_fakes()
+}
+
+/// Removes only zapret and the two WinDivert services it uses.
+#[cfg(windows)]
+pub fn remove_for_vpn(state: &AppState) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{
+        ERROR_SERVICE_CANNOT_ACCEPT_CTRL, ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE,
+    };
+
+    fn report(name: &str, error: impl std::fmt::Display) -> String {
+        logs::error("vpn", &format!("Could not remove {name}: {error}"));
+        "vpn_zapret_remove_failed".into()
+    }
+
+    fn stop_delete(manager: &ServiceHandle, name: &str) -> Result<(), String> {
+        // DELETE is a standard access right defined by the Windows service API.
+        const DELETE: u32 = 0x0001_0000;
+        let handle = match manager.open(name, SERVICE_STOP | DELETE) {
+            Ok(Some(handle)) => handle,
+            Ok(None) | Err(ERROR_SERVICE_MARKED_FOR_DELETE) => return Ok(()),
+            Err(error) => return Err(report(name, error)),
+        };
+        let mut status = unsafe { std::mem::zeroed() };
+        let stopped = unsafe { ControlService(handle.0, SERVICE_CONTROL_STOP, &mut status) };
+        if stopped == 0 {
+            let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            if !matches!(
+                error,
+                ERROR_SERVICE_NOT_ACTIVE | ERROR_SERVICE_CANNOT_ACCEPT_CTRL
+            ) {
+                return Err(report(name, error));
+            }
+        }
+        let deleted = unsafe { DeleteService(handle.0) };
+        if deleted == 0 {
+            let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            if error != ERROR_SERVICE_MARKED_FOR_DELETE {
+                return Err(report(name, error));
+            }
+        }
+        Ok(())
+    }
+
+    const SERVICES: [&str; 3] = ["zapret", "WinDivert", "WinDivert14"];
+    let manager = ServiceHandle::manager().map_err(|error| report("SCM", error))?;
+    stop_delete(&manager, SERVICES[0])?;
+    super::process::stop(state);
+    if super::process::winws_running() {
+        super::process::wait_for_winws_exit(Duration::from_secs(3));
+    }
+    for name in &SERVICES[1..] {
+        stop_delete(&manager, name)?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        let mut pending = None;
+        for name in SERVICES {
+            match manager.open(name, SERVICE_QUERY_STATUS) {
+                Ok(None) => {}
+                Ok(Some(_)) | Err(ERROR_SERVICE_MARKED_FOR_DELETE) => pending = Some(name),
+                Err(error) => return Err(report(name, error)),
+            }
+        }
+        let winws = crate::util::process_snapshot()
+            .ok_or_else(|| report("winws.exe", "process list unavailable"))?
+            .processes()
+            .values()
+            .any(|process| {
+                process
+                    .name()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case("winws.exe")
+            });
+        if pending.is_none() && !winws {
+            logs::append("vpn", "Zapret and WinDivert services are absent");
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(report(
+                pending.unwrap_or("winws.exe"),
+                "still present after stop and removal",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+#[cfg(not(windows))]
+pub fn remove_for_vpn(_state: &AppState) -> Result<(), String> {
+    Err("vpn_windows_only".into())
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn service_state_uses_native_status_on_windows() {
+    assert_eq!(query_service_state("RpcSs").as_deref(), Some("RUNNING"));
+    assert_eq!(query_service_state("EasyZapret-Test-Absent-42d2837e"), None);
 }

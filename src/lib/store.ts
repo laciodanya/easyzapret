@@ -3,8 +3,9 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "./api";
 import i18n, { systemLanguage } from "../i18n";
 import { toast } from "./toast";
-import { getStatus } from "./status";
+import { getStatus, waitForStatus } from "./status";
 import { createSerialQueue } from "./serialQueue";
+import { vpnErrorText, type VpnInstallProgress } from "./vpn";
 import type {
   AppInfo,
   AppUpdateStatus,
@@ -25,6 +26,7 @@ export type Page =
   | "autopilot"
   | "telegram"
   | "warp"
+  | "vpn"
   | "logs"
   | "settings";
 
@@ -60,12 +62,21 @@ interface AppStore {
   serviceHealth: Record<string, ServiceHealth>;
   serviceCheckedAt: Date | null;
   serviceChecking: boolean;
+  vpnAction: "connecting" | "disconnecting" | null;
+  vpnConnectionError: string | null;
+  setVpnConnection: (connect: boolean) => Promise<void>;
+  openVpnLog: () => void;
+  initialLogTab: "app" | "vpn";
+  vpnInstalling: boolean;
+  vpnInstallProgress: VpnInstallProgress | null;
+  vpnInstallError: string | null;
 
   setPage: (page: Page) => void;
   setZapretTab: (tab: ZapretTab) => void;
   init: () => Promise<void>;
   refreshStatus: () => Promise<void>;
   refreshComponents: () => Promise<void>;
+  installVpn: () => Promise<boolean>;
   refreshStrategies: () => Promise<void>;
   updateSettings: (patch: Partial<Settings>) => Promise<void>;
   updateAutostart: (patch: Partial<AutostartSettings>) => Promise<void>;
@@ -168,8 +179,55 @@ export const useStore = create<AppStore>((set, get) => ({
   serviceHealth: {},
   serviceCheckedAt: null,
   serviceChecking: false,
+  vpnAction: null,
+  vpnConnectionError: null,
+  initialLogTab: "app",
+  openVpnLog: () => set({ page: "logs", initialLogTab: "vpn" }),
+  setVpnConnection: async (connect) => {
+    if (get().vpnAction || get().vpnInstalling) return;
+    set({ vpnAction: connect ? "connecting" : "disconnecting", vpnConnectionError: null });
+    try {
+      if (connect) await api.vpnConnect();
+      else await api.vpnDisconnect();
+      const confirmed = await waitForStatus(
+        (status) => status.vpn.running === connect || !!status.vpn.error,
+        (status) => set({ status }),
+        5000,
+      );
+      if (!confirmed) set({ vpnConnectionError: "vpn_status_unavailable" });
+    } catch (error) {
+      set({ vpnConnectionError: error instanceof Error ? error.message : String(error) });
+      await get().refreshStatus();
+    } finally {
+      set({ vpnAction: null });
+    }
+  },
+  vpnInstalling: false,
+  vpnInstallProgress: null,
+  vpnInstallError: null,
 
-  setPage: (page) => set({ page }),
+  installVpn: async () => {
+    if (get().vpnInstalling) return false;
+    set({ vpnInstalling: true, vpnInstallProgress: null, vpnInstallError: null });
+    let unlisten: UnlistenFn | undefined;
+    try {
+      unlisten = await listen<VpnInstallProgress>("vpn-install-progress", ({ payload }) => {
+        set({ vpnInstallProgress: payload });
+      }).catch(() => undefined);
+      await api.installComponent("vpn");
+      await get().refreshStatus();
+      toast(i18n.t("vpn.installed"), "ok");
+      return true;
+    } catch (error) {
+      set({ vpnInstallError: vpnErrorText(i18n.t.bind(i18n), error) });
+      return false;
+    } finally {
+      unlisten?.();
+      set({ vpnInstalling: false, vpnInstallProgress: null });
+    }
+  },
+
+  setPage: (page) => set({ page, initialLogTab: "app" }),
   setZapretTab: (zapretTab) => set({ zapretTab, page: "zapret" }),
 
   init: async () => {

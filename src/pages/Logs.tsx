@@ -18,7 +18,7 @@ import {
   cn,
 } from "../components/ui";
 
-const TABS = ["app", "autopilot", "zapret", "tgproxy", "warp", "tests"] as const;
+const TABS = ["app", "autopilot", "zapret", "tgproxy", "warp", "vpn", "tests"] as const;
 type Tab = (typeof TABS)[number];
 
 const ISSUES_URL = "https://github.com/laciodanya/easyzapret/issues/new";
@@ -151,7 +151,7 @@ function ReportModal({ open, onClose }: { open: boolean; onClose: () => void }) 
 
 export function LogsPage() {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<Tab>("app");
+  const [tab, setTab] = useState<Tab>(() => useStore.getState().initialLogTab);
   const [content, setContent] = useState("");
   const [autoScroll, setAutoScroll] = useState(true);
   const [problemsOnly, setProblemsOnly] = useState(false);

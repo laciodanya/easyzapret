@@ -1,9 +1,9 @@
 use serde::Serialize;
 
 #[cfg(windows)]
-use crate::util::run_capture;
+use crate::logs;
 #[cfg(windows)]
-use crate::{logs, paths};
+use crate::util::run_capture;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

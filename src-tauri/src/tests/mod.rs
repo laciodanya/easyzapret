@@ -727,7 +727,7 @@ async fn run_tests_inner(
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .spawn(),
-                    Err(e) => Err(std::io::Error::new(std::io::ErrorKind::Other, e)),
+                    Err(e) => Err(std::io::Error::other(e)),
                 }
             }
         };

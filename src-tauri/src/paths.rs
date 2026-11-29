@@ -65,14 +65,6 @@ pub fn zapret_bin_dir() -> PathBuf {
     zapret_dir().join("bin")
 }
 
-pub fn zapret_lists_dir() -> PathBuf {
-    zapret_dir().join("lists")
-}
-
-pub fn zapret_utils_dir() -> PathBuf {
-    zapret_dir().join("utils")
-}
-
 pub fn tg_dir() -> PathBuf {
     data_dir().join("tg-ws-proxy")
 }

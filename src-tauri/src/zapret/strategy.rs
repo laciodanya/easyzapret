@@ -213,7 +213,12 @@ fn parse_winws_args(
     let mut rest = &joined[marker + marker_len..];
     rest = rest.strip_prefix('"').unwrap_or(rest);
 
-    let tokens = tokenize(rest);
+    // Flowseal zapret2 bats write `--lua-init=@\"%LUA%file.lua\"`. Normalize
+    // the cmd-style escapes to real quotes before tokenizing, otherwise we
+    // leave stray backslashes and winws2 fails to load Lua (immediate exit).
+    let rest = rest.replace("@\\\"", "@\"").replace("\\\"", "\"");
+
+    let tokens = tokenize(&rest);
     let args: Vec<String> = tokens
         .into_iter()
         .map(|t| {

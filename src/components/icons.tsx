@@ -32,6 +32,7 @@ const PATHS = {
   minus: "M5 12h14",
   square: "M5 5h14v14H5z",
   restore: "M8 8h11v11H8z M5 16V5h11",
+  key: "M8 14a5 5 0 1 1 4.9-6H21v3h-2v3h-2v2h-3.1A5 5 0 0 1 8 14z M8 11.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z",
 } as const;
 
 export type IconName = keyof typeof PATHS;

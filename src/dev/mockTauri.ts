@@ -152,10 +152,10 @@ const handlers: Record<string, Handler> = {
       null,
       2,
     ),
-  export_settings_key: () => "EZ1.mock-share-key-for-dev",
+  export_settings_key: () => "EZ-mockDevKey1",
   import_settings: (a) => {
     const raw = String(a.json ?? "{}").trim();
-    if (raw.startsWith("EZ1.") && !raw.includes("{")) {
+    if ((raw.startsWith("EZ-") || raw.startsWith("ez-")) && !raw.includes("{")) {
       return {
         settings: state.settings,
         listsWritten: 1,

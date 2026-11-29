@@ -1110,7 +1110,6 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "dirs 5.0.1",
- "flate2",
  "futures-util",
  "minisign-verify 0.2.5",
  "rand 0.8.8",

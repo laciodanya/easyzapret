@@ -30,8 +30,12 @@ fn is_engine_process(process: &Process, engine: Engine) -> bool {
             if got == want {
                 return true;
             }
-            // Accept any copy under the active engine bin/ (short paths, etc.).
-            got.starts_with(&normalized_exe(&engine.bin_dir()))
+            let bin = normalized_exe(&engine.bin_dir());
+            if got.starts_with(&bin) {
+                return true;
+            }
+            // Fallback: name matches and path sits under the engine tree.
+            got.contains(&normalized_exe(&engine.root_dir()))
         }
         // Path unavailable (permissions) — name match is enough for status.
         None => true,
@@ -177,9 +181,8 @@ pub fn start_strategy(state: &AppState, bat_name: &str) -> Result<(), String> {
     strategy::ensure_user_lists_for(engine)
         .map_err(|e| format!("failed to create user lists: {e}"))?;
 
-    // Spawn winws/winws2 directly with CREATE_NO_WINDOW — same as Zapret 1.
-    // Running the .bat via `cmd /c` flashes a console because Flowseal bats
-    // use `start "…" /min`, which always opens a (minimized) console window.
+    // Spawn winws/winws2 directly with CREATE_NO_WINDOW — no console flash.
+    // Do not launch via `cmd /c bat`: Flowseal's `start /min` always opens a window.
     let args = strategy::winws_args_for(engine, bat_name)?;
     logs::append(
         "zapret",
@@ -190,10 +193,17 @@ pub fn start_strategy(state: &AppState, bat_name: &str) -> Result<(), String> {
         &format!("{} args: {}", engine.exe_name(), args.join(" ")),
     );
 
+    // Zapret 2 resolves Lua/lists via absolute args, but keeping cwd at the
+    // engine root matches Flowseal's bat (`cd /d "%~dp0"`).
+    let cwd = match engine {
+        Engine::Zapret2 => engine.root_dir(),
+        Engine::Zapret1 => engine.bin_dir(),
+    };
+
     let mut child = {
         let mut cmd = crate::util::hidden_command(&exe.to_string_lossy());
         cmd.args(&args)
-            .current_dir(engine.bin_dir())
+            .current_dir(&cwd)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         cmd.spawn().map_err(|e| {
@@ -231,25 +241,22 @@ pub fn start_strategy(state: &AppState, bat_name: &str) -> Result<(), String> {
         });
     }
 
-    // Wait until the engine process is visible (driver/init can take a beat).
-    let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while std::time::Instant::now() < ready_deadline {
-        if winws_running() {
-            break;
+    // Give the process a moment, then trust the Child handle. Path-based
+    // process discovery sometimes misses winws2 and used to kill a live bypass.
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    match child.try_wait() {
+        Ok(Some(status)) => {
+            force_kill_engine_exes();
+            let msg = format!(
+                "{} exited immediately after '{}' ({status})",
+                engine.exe_name(),
+                bat_name
+            );
+            logs::error("zapret", &msg);
+            return Err(msg);
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-    if !winws_running() {
-        let _ = child.kill();
-        let _ = child.wait();
-        force_kill_engine_exes();
-        let msg = format!(
-            "{} did not stay running after '{}'",
-            engine.exe_name(),
-            bat_name
-        );
-        logs::error("zapret", &msg);
-        return Err(msg);
+        Ok(None) => {}
+        Err(e) => logs::error("zapret", &format!("could not poll {}: {e}", engine.exe_name())),
     }
 
     *crate::util::lock_mutex(&state.zapret_child) = Some(child);
@@ -263,7 +270,7 @@ pub fn start_strategy(state: &AppState, bat_name: &str) -> Result<(), String> {
             logs::error(
                 "zapret",
                 &format!(
-                    "{exe_name} is not running 4s after start of '{watch}' — it exited early (check the output above)"
+                    "{exe_name} is not visible 4s after start of '{watch}' — check zapret log above"
                 ),
             );
         }

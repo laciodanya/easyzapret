@@ -1,14 +1,9 @@
 //! Shareable EasyZapret config: app settings, user lists and Service tab state.
 //!
-//! Share as a pasteable key (`EZ1.…`, CS-style) or as JSON. Component install
-//! versions and machine-local autopilot network memory are not included.
+//! Share as a short pasteable key (`EZ-…`, ≤ 25 chars via pastes.dev) or as JSON.
+//! Component install versions and machine-local autopilot network memory are
+//! not included.
 
-use std::io::{Read, Write};
-
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use flate2::read::DeflateDecoder;
-use flate2::write::DeflateEncoder;
-use flate2::Compression;
 use serde::{Deserialize, Serialize};
 
 use crate::settings::{self, Settings};
@@ -17,8 +12,11 @@ use crate::zapret::{self, strategy};
 
 const FORMAT: &str = "easyzapret-config";
 const FORMAT_VERSION: u32 = 2;
-/// Prefix for the compact share key (deflate + base64url of the JSON bundle).
-const KEY_PREFIX: &str = "EZ1.";
+/// Short share codes: `EZ-` + pastes.dev key (always ≤ 25 chars).
+const KEY_PREFIX: &str = "EZ-";
+const KEY_MAX_LEN: usize = 25;
+const PASTES_BASE: &str = "https://api.pastes.dev";
+const PASTES_UA: &str = "EasyZapret (github.com/laciodanya/easyzapret)";
 
 const LIST_FILES: &[&str] = &[
     "list-general-user.txt",
@@ -225,48 +223,128 @@ pub fn export_settings(app: tauri::AppHandle) -> Result<String, String> {
     serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())
 }
 
-/// Compact pasteable share key (`EZ1.…`), similar to a CS crosshair code.
-#[tauri::command]
-pub fn export_settings_key(app: tauri::AppHandle) -> Result<String, String> {
-    let json = export_settings(app)?;
-    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
-    encoder
-        .write_all(json.as_bytes())
-        .map_err(|e| format!("failed to compress config: {e}"))?;
-    let compressed = encoder
-        .finish()
-        .map_err(|e| format!("failed to compress config: {e}"))?;
-    Ok(format!(
-        "{KEY_PREFIX}{}",
-        URL_SAFE_NO_PAD.encode(compressed)
-    ))
-}
-
-fn decode_share_key(key: &str) -> Result<String, String> {
-    let body = key
-        .trim()
-        .strip_prefix(KEY_PREFIX)
-        .ok_or_else(|| "not an EasyZapret share key".to_string())?;
-    let compressed = URL_SAFE_NO_PAD
-        .decode(body.as_bytes())
-        .map_err(|e| format!("invalid share key encoding: {e}"))?;
-    let mut decoder = DeflateDecoder::new(compressed.as_slice());
-    let mut json = String::new();
-    decoder
-        .read_to_string(&mut json)
-        .map_err(|e| format!("invalid share key payload: {e}"))?;
-    Ok(json)
-}
-
-fn parse_bundle(raw: &str) -> Result<ConfigBundle, String> {
-    let json = if raw.trim_start().starts_with(KEY_PREFIX) {
-        decode_share_key(raw)?
+fn normalize_share_key(raw: &str) -> Result<String, String> {
+    // pastes.dev keys are case-sensitive — only normalize the EZ- prefix.
+    let trimmed = raw.trim().replace([' ', '\n', '\r', '\t'], "");
+    let key = if let Some(rest) = trimmed.strip_prefix("EZ-").or_else(|| trimmed.strip_prefix("ez-"))
+    {
+        format!("EZ-{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("EZ").or_else(|| trimmed.strip_prefix("ez")) {
+        if rest.starts_with('1') && rest.get(1..2) == Some(".") {
+            return Err("legacy EZ1.… keys are no longer supported — create a new short key".into());
+        }
+        format!("EZ-{rest}")
     } else {
-        raw.to_string()
+        return Err(format!(
+            "share key must look like EZ-… and be at most {KEY_MAX_LEN} characters"
+        ));
     };
+    if key.len() > KEY_MAX_LEN {
+        return Err(format!(
+            "share key must look like EZ-… and be at most {KEY_MAX_LEN} characters"
+        ));
+    }
+    let body = &key[KEY_PREFIX.len()..];
+    if body.is_empty()
+        || !body
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("invalid share key".into());
+    }
+    Ok(key)
+}
 
+/// Uploads the config to pastes.dev and returns a short `EZ-…` code (≤ 25 chars).
+#[tauri::command]
+pub async fn export_settings_key(app: tauri::AppHandle) -> Result<String, String> {
+    let json = export_settings(app)?;
+    let client = reqwest::Client::builder()
+        .user_agent(PASTES_UA)
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client
+        .post(format!("{PASTES_BASE}/post"))
+        .header("Content-Type", "text/json")
+        .body(json)
+        .send()
+        .await
+        .map_err(|e| format!("failed to upload config key: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "failed to upload config key (HTTP {})",
+            response.status()
+        ));
+    }
+    // Prefer Location header; fall back to JSON {"key":"…"}.
+    let from_location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .map(|loc| {
+            loc.trim()
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or(loc)
+                .to_string()
+        })
+        .filter(|k| !k.is_empty());
+    let paste_key = if let Some(key) = from_location {
+        key
+    } else {
+        let pasted: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|e| format!("invalid paste response: {e}"))?;
+        pasted
+            .get("key")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "paste service returned no key".to_string())?
+            .to_string()
+    };
+    let code = format!("{KEY_PREFIX}{paste_key}");
+    if code.len() > KEY_MAX_LEN {
+        return Err(format!(
+            "paste key too long ({}); try again",
+            code.len()
+        ));
+    }
+    Ok(code)
+}
+
+async fn fetch_share_key(key: &str) -> Result<String, String> {
+    let normalized = normalize_share_key(key)?;
+    let paste_id = &normalized[KEY_PREFIX.len()..];
+    let client = reqwest::Client::builder()
+        .user_agent(PASTES_UA)
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client
+        .get(format!("{PASTES_BASE}/{paste_id}"))
+        .send()
+        .await
+        .map_err(|e| format!("failed to download config key: {e}"))?;
+    if response.status().as_u16() == 404 {
+        return Err("share key not found or expired".into());
+    }
+    if !response.status().is_success() {
+        return Err(format!(
+            "failed to download config key (HTTP {})",
+            response.status()
+        ));
+    }
+    response
+        .text()
+        .await
+        .map_err(|e| format!("failed to read config key payload: {e}"))
+}
+
+fn parse_bundle_json(json: &str) -> Result<ConfigBundle, String> {
     let value: serde_json::Value =
-        serde_json::from_str(&json).map_err(|e| format!("invalid config JSON: {e}"))?;
+        serde_json::from_str(json).map_err(|e| format!("invalid config JSON: {e}"))?;
 
     // Legacy v1: flat settings object with easyzapretExportVersion.
     if value
@@ -291,10 +369,23 @@ fn parse_bundle(raw: &str) -> Result<ConfigBundle, String> {
     serde_json::from_value(value).map_err(|e| format!("invalid EasyZapret config: {e}"))
 }
 
-/// Imports a previously exported (or shared) EasyZapret config.
+/// Imports a previously exported JSON config or a short `EZ-…` share key.
 #[tauri::command]
-pub fn import_settings(json: String) -> Result<ConfigImportResult, String> {
-    let bundle = parse_bundle(&json)?;
+pub async fn import_settings(json: String) -> Result<ConfigImportResult, String> {
+    let trimmed = json.trim();
+    let payload = if !trimmed.contains('{')
+        && (trimmed.starts_with("EZ-")
+            || trimmed.starts_with("ez-")
+            || trimmed.starts_with("EZ")
+            || trimmed.starts_with("ez"))
+        && trimmed.len() <= KEY_MAX_LEN
+    {
+        fetch_share_key(trimmed).await?
+    } else {
+        trimmed.to_string()
+    };
+
+    let bundle = parse_bundle_json(&payload)?;
     if bundle.format_version > FORMAT_VERSION {
         return Err(format!(
             "config format version {} is newer than this app supports ({FORMAT_VERSION})",
@@ -351,7 +442,7 @@ mod tests {
             "autopilot": { "enabled": true }
         })
         .to_string();
-        let bundle = parse_bundle(&raw).unwrap();
+        let bundle = parse_bundle_json(&raw).unwrap();
         assert_eq!(bundle.format_version, 1);
         assert!(bundle.service.is_none());
         assert_eq!(bundle.settings["theme"], "dark");
@@ -373,7 +464,7 @@ mod tests {
             }
         })
         .to_string();
-        let bundle = parse_bundle(&raw).unwrap();
+        let bundle = parse_bundle_json(&raw).unwrap();
         assert_eq!(bundle.format_version, 2);
         assert_eq!(bundle.lists["list-general-user.txt"], "example.com\n");
         assert_eq!(bundle.service.unwrap().game_filter_mode, "all");
@@ -381,12 +472,19 @@ mod tests {
 
     #[test]
     fn rejects_unknown_format() {
-        let err = parse_bundle(r#"{"format":"other","formatVersion":1}"#).unwrap_err();
+        let err = parse_bundle_json(r#"{"format":"other","formatVersion":1}"#).unwrap_err();
         assert!(err.contains("not an EasyZapret config") || err.contains("invalid"));
     }
 
     #[test]
-    fn share_key_roundtrip() {
+    fn normalizes_short_share_keys() {
+        assert_eq!(normalize_share_key("ez-Ab12Cd34Ef").unwrap(), "EZ-Ab12Cd34Ef");
+        assert!(normalize_share_key("EZ-").is_err());
+        assert!(normalize_share_key(&format!("EZ-{}", "a".repeat(30))).is_err());
+    }
+
+    #[test]
+    fn parse_bundle_still_works() {
         let raw = json!({
             "format": "easyzapret-config",
             "formatVersion": 2,
@@ -394,13 +492,7 @@ mod tests {
             "lists": {}
         })
         .to_string();
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
-        encoder.write_all(raw.as_bytes()).unwrap();
-        let key = format!(
-            "{KEY_PREFIX}{}",
-            URL_SAFE_NO_PAD.encode(encoder.finish().unwrap())
-        );
-        let bundle = parse_bundle(&key).unwrap();
+        let bundle = parse_bundle_json(&raw).unwrap();
         assert_eq!(bundle.settings["theme"], "dark");
     }
 }

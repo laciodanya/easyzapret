@@ -31,8 +31,6 @@ chrono = "0.4"
 dirs = "5"
 rand = "0.8"
 sha2 = "0.10"
-flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }
-base64 = "0.22"
 
 [dev-dependencies]
 base64 = "0.22"

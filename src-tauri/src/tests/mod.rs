@@ -706,10 +706,15 @@ async fn run_tests_inner(
 
         // Spawn the engine exe directly (CREATE_NO_WINDOW) — same path the UI
         // uses, so GameFilter/%LUA% come from the bat parser, not `start /min`.
+        // Zapret2 keeps cwd at the engine root (Flowseal `cd /d "%~dp0"`).
+        let cwd = match engine {
+            crate::zapret::engine::Engine::Zapret2 => engine.root_dir(),
+            crate::zapret::engine::Engine::Zapret1 => engine.bin_dir(),
+        };
         let child = match strategy::winws_args(config) {
             Ok(args) => crate::util::hidden_command(&engine.exe_path().to_string_lossy())
                 .args(&args)
-                .current_dir(engine.bin_dir())
+                .current_dir(&cwd)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn(),

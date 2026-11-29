@@ -281,7 +281,7 @@ export default {
       },
       settings: {
         title: "Config key",
-        text: "In Settings next to the app update row — copy or paste an EZ1.… key like a CS crosshair code.",
+        text: "Title-bar key icon next to updates — copy or paste a short EZ-… code (≤25 chars), like a CS crosshair share.",
       },
       warp: {
         title: "ExitLag and GearUP conflicts",
@@ -619,11 +619,11 @@ export default {
     shareKeyCopy: "Copy key",
     shareKeyPaste: "Paste key",
     shareKeyHint:
-      "Like a CS crosshair code: copy the key, send it to a friend — they paste it here. Includes settings, lists and Service options.",
+      "Short EZ-… code (max 25 chars). Copy, send to a friend — they paste it here. Includes settings, lists and Service options.",
     shareKeyCopied: "Key copied to clipboard",
-    shareKeyEmpty: "Clipboard has no EZ1.… key",
+    shareKeyEmpty: "Enter an EZ-… key",
     shareKeyModalTitle: "Paste config key",
-    shareKeyModalPlaceholder: "EZ1.…",
+    shareKeyModalPlaceholder: "EZ-…",
     shareKeyApply: "Apply",
     importDone: "Config applied (lists: {{lists}}). Restart Zapret if it is running.",
     importDoneWithWarnings:

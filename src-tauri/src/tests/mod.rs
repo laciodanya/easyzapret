@@ -704,32 +704,16 @@ async fn run_tests_inner(
             continue;
         }
 
-        // Flowseal's test zapret.ps1 launches the bat via `cmd /c` from the
-        // engine root so GameFilter / %LUA% / start "…" match service.bat.
-        let child = {
-            #[cfg(windows)]
-            {
-                crate::util::hidden_command("cmd.exe")
-                    .args(["/c", &bat_path.to_string_lossy()])
-                    .current_dir(engine.root_dir())
-                    .env("NO_UPDATE_CHECK", "1")
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-            }
-            #[cfg(not(windows))]
-            {
-                // Non-Windows: fall back to parsed args (CI / unit paths).
-                match strategy::winws_args(config) {
-                    Ok(args) => crate::util::hidden_command(&engine.exe_path().to_string_lossy())
-                        .args(&args)
-                        .current_dir(engine.bin_dir())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn(),
-                    Err(e) => Err(std::io::Error::other(e)),
-                }
-            }
+        // Spawn the engine exe directly (CREATE_NO_WINDOW) — same path the UI
+        // uses, so GameFilter/%LUA% come from the bat parser, not `start /min`.
+        let child = match strategy::winws_args(config) {
+            Ok(args) => crate::util::hidden_command(&engine.exe_path().to_string_lossy())
+                .args(&args)
+                .current_dir(engine.bin_dir())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn(),
+            Err(e) => Err(std::io::Error::other(e)),
         };
         let mut child = match child {
             Ok(c) => c,

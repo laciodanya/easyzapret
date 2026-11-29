@@ -177,37 +177,20 @@ pub fn start_strategy(state: &AppState, bat_name: &str) -> Result<(), String> {
     strategy::ensure_user_lists_for(engine)
         .map_err(|e| format!("failed to create user lists: {e}"))?;
 
+    // Spawn winws/winws2 directly with CREATE_NO_WINDOW — same as Zapret 1.
+    // Running the .bat via `cmd /c` flashes a console because Flowseal bats
+    // use `start "…" /min`, which always opens a (minimized) console window.
+    let args = strategy::winws_args_for(engine, bat_name)?;
     logs::append(
         "zapret",
         &format!("Starting strategy: {bat_name} ({})", engine.as_str()),
     );
+    logs::append(
+        "zapret",
+        &format!("{} args: {}", engine.exe_name(), args.join(" ")),
+    );
 
-    // Flowseal launches strategies via `cmd /c bat` from the engine root so
-    // GameFilter / %LUA% / `start "…"` match service.bat. Direct winws2 spawns
-    // often exited immediately after an engine switch.
-    #[cfg(windows)]
     let mut child = {
-        let mut cmd = crate::util::hidden_command("cmd.exe");
-        cmd.args(["/c", &bat_path.to_string_lossy()])
-            .current_dir(engine.root_dir())
-            .env("NO_UPDATE_CHECK", "1")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        cmd.spawn().map_err(|e| {
-            logs::error(
-                "zapret",
-                &format!("failed to start {}: {e}", engine.exe_name()),
-            );
-            format!("failed to start {}: {e}", engine.exe_name())
-        })?
-    };
-    #[cfg(not(windows))]
-    let mut child = {
-        let args = strategy::winws_args_for(engine, bat_name)?;
-        logs::append(
-            "zapret",
-            &format!("{} args: {}", engine.exe_name(), args.join(" ")),
-        );
         let mut cmd = crate::util::hidden_command(&exe.to_string_lossy());
         cmd.args(&args)
             .current_dir(engine.bin_dir())
@@ -224,7 +207,7 @@ pub fn start_strategy(state: &AppState, bat_name: &str) -> Result<(), String> {
 
     logs::append(
         "zapret",
-        &format!("{} launch pid {}", engine.exe_name(), child.id()),
+        &format!("{} started (pid {})", engine.exe_name(), child.id()),
     );
 
     if let Some(stdout) = child.stdout.take() {
@@ -248,7 +231,7 @@ pub fn start_strategy(state: &AppState, bat_name: &str) -> Result<(), String> {
         });
     }
 
-    // Wait for the real engine process (bat uses `start`, so cmd may exit).
+    // Wait until the engine process is visible (driver/init can take a beat).
     let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while std::time::Instant::now() < ready_deadline {
         if winws_running() {

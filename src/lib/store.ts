@@ -57,12 +57,15 @@ interface AppStore {
   showSetup: boolean;
   showUpdatesModal: boolean;
   showWhatsNew: boolean;
+  zapret2TourOpen: boolean;
   serviceHealth: Record<string, ServiceHealth>;
   serviceCheckedAt: Date | null;
   serviceChecking: boolean;
 
   setPage: (page: Page) => void;
   setZapretTab: (tab: ZapretTab) => void;
+  openZapret2Tour: () => void;
+  closeZapret2Tour: () => void;
   init: () => Promise<void>;
   refreshStatus: () => Promise<void>;
   refreshComponents: () => Promise<void>;
@@ -135,7 +138,7 @@ function defaultAutostart(): AutostartSettings {
   };
 }
 
-function mergeSettings(raw: Settings): Settings {
+export function mergeSettings(raw: Settings): Settings {
   const autostart = { ...defaultAutostart(), ...raw.autostart };
   if (autostart.autoStartWarp) {
     autostart.autoStartZapret = true;
@@ -186,12 +189,20 @@ export const useStore = create<AppStore>((set, get) => ({
   showSetup: false,
   showUpdatesModal: false,
   showWhatsNew: false,
+  zapret2TourOpen: false,
   serviceHealth: {},
   serviceCheckedAt: null,
   serviceChecking: false,
 
   setPage: (page) => set({ page }),
   setZapretTab: (zapretTab) => set({ zapretTab, page: "zapret" }),
+  openZapret2Tour: () => set({ zapret2TourOpen: true }),
+  closeZapret2Tour: () => {
+    set({ zapret2TourOpen: false, page: "home" });
+    void api.dismissZapret2Tour().then((raw) => {
+      set({ settings: mergeSettings(raw) });
+    });
+  },
 
   init: async () => {
     try {

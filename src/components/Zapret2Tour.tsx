@@ -11,6 +11,8 @@ type TourGo = {
 
 type TourStep = {
   anchor: string;
+  /** Fallback when the primary panel is not mounted yet. */
+  fallbackAnchor?: string;
   titleKey: string;
   bodyKey: string;
   go: TourGo;
@@ -31,18 +33,21 @@ const STEPS: TourStep[] = [
   },
   {
     anchor: "service-panel",
+    fallbackAnchor: "nav-zapret",
     titleKey: "zapret2Tour.step3Title",
     bodyKey: "zapret2Tour.step3Body",
     go: { page: "zapret", tab: "service" },
   },
   {
     anchor: "tests-panel",
+    fallbackAnchor: "nav-zapret",
     titleKey: "zapret2Tour.step4Title",
     bodyKey: "zapret2Tour.step4Body",
     go: { page: "zapret", tab: "tests" },
   },
   {
     anchor: "lists-panel",
+    fallbackAnchor: "nav-zapret",
     titleKey: "zapret2Tour.step5Title",
     bodyKey: "zapret2Tour.step5Body",
     go: { page: "zapret", tab: "lists" },
@@ -64,10 +69,13 @@ const STEPS: TourStep[] = [
 function rectFor(anchor: string): DOMRect | null {
   const el = document.querySelector(`[data-tour="${anchor}"]`);
   if (!(el instanceof HTMLElement)) return null;
-  // Skip zero-size / not-yet-laid-out nodes (common right after a page switch).
   const rect = el.getBoundingClientRect();
   if (rect.width < 2 || rect.height < 2) return null;
   return rect;
+}
+
+function resolveHole(step: TourStep): DOMRect | null {
+  return rectFor(step.anchor) ?? (step.fallbackAnchor ? rectFor(step.fallbackAnchor) : null);
 }
 
 export function Zapret2Tour({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -87,9 +95,11 @@ export function Zapret2Tour({ open, onClose }: { open: boolean; onClose: () => v
       return;
     }
     const target = STEPS[step];
-    setPage(target.go.page);
+    // Navigate first so anchors exist under the right page/tab.
     if (target.go.tab) {
       setZapretTab(target.go.tab);
+    } else {
+      setPage(target.go.page);
     }
     setHole(null);
 
@@ -99,23 +109,23 @@ export function Zapret2Tour({ open, onClose }: { open: boolean; onClose: () => v
 
     const sync = () => {
       if (cancelled) return;
-      const rect = rectFor(target.anchor);
+      const rect = resolveHole(target);
       if (rect) {
         setHole(rect);
         return;
       }
       attempts += 1;
-      // Retry while React mounts the Zapret tab content after navigation.
-      if (attempts < 40) {
+      if (attempts < 60) {
         timer = window.setTimeout(sync, 50);
       } else {
+        // Keep the card even if spotlight never finds the node.
         setHole(null);
       }
     };
 
-    timer = window.setTimeout(sync, 60);
+    timer = window.setTimeout(sync, 80);
     const onResize = () => {
-      const rect = rectFor(target.anchor);
+      const rect = resolveHole(target);
       if (rect) setHole(rect);
     };
     window.addEventListener("resize", onResize);
@@ -142,7 +152,7 @@ export function Zapret2Tour({ open, onClose }: { open: boolean; onClose: () => v
   const cardStyle = spotlight
     ? {
         top: Math.min(
-          window.innerHeight - 260,
+          window.innerHeight - 280,
           Math.max(16, spotlight.top + Math.min(spotlight.height, 120) + 16),
         ),
         left: Math.min(window.innerWidth - 380, Math.max(16, spotlight.left)),
@@ -164,7 +174,7 @@ export function Zapret2Tour({ open, onClose }: { open: boolean; onClose: () => v
         />
       )}
       <div
-        className="absolute w-[min(380px,calc(100vw-32px))] rounded-modal border border-line bg-panel p-4 shadow-[var(--shadow-modal)]"
+        className="absolute z-[81] w-[min(380px,calc(100vw-32px))] rounded-modal border border-line bg-panel p-4 shadow-[var(--shadow-modal)]"
         style={cardStyle as CSSProperties}
       >
         <div className="mb-1 text-xs text-muted">

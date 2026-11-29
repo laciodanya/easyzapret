@@ -23,10 +23,19 @@ fn is_engine_process(process: &Process, engine: Engine) -> bool {
     {
         return false;
     }
-    process
-        .exe()
-        .map(|exe| normalized_exe(exe) == normalized_exe(&engine.exe_path()))
-        .unwrap_or(false)
+    match process.exe() {
+        Some(exe) => {
+            let got = normalized_exe(exe);
+            let want = normalized_exe(&engine.exe_path());
+            if got == want {
+                return true;
+            }
+            // Accept any copy under the active engine bin/ (short paths, etc.).
+            got.starts_with(&normalized_exe(&engine.bin_dir()))
+        }
+        // Path unavailable (permissions) — name match is enough for status.
+        None => true,
+    }
 }
 
 fn is_any_engine_exe(process: &Process) -> bool {
@@ -152,6 +161,10 @@ pub fn start_strategy(state: &AppState, bat_name: &str) -> Result<(), String> {
             Engine::Zapret2 => "winws2.exe not found — enable Zapret 2 beta first".into(),
         });
     }
+    let bat_path = engine.root_dir().join(bat_name);
+    if !bat_path.is_file() {
+        return Err(format!("strategy file missing: {}", bat_path.display()));
+    }
     if winws_running() {
         return Err("already_running".into());
     }
@@ -164,32 +177,54 @@ pub fn start_strategy(state: &AppState, bat_name: &str) -> Result<(), String> {
     strategy::ensure_user_lists_for(engine)
         .map_err(|e| format!("failed to create user lists: {e}"))?;
 
-    let args = strategy::winws_args_for(engine, bat_name)?;
     logs::append(
         "zapret",
         &format!("Starting strategy: {bat_name} ({})", engine.as_str()),
     );
-    logs::append(
-        "zapret",
-        &format!("{} args: {}", engine.exe_name(), args.join(" ")),
-    );
 
-    let mut cmd = crate::util::hidden_command(&exe.to_string_lossy());
-    cmd.args(&args)
-        .current_dir(engine.bin_dir())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = cmd.spawn().map_err(|e| {
-        logs::error(
+    // Flowseal launches strategies via `cmd /c bat` from the engine root so
+    // GameFilter / %LUA% / `start "…"` match service.bat. Direct winws2 spawns
+    // often exited immediately after an engine switch.
+    #[cfg(windows)]
+    let mut child = {
+        let mut cmd = crate::util::hidden_command("cmd.exe");
+        cmd.args(["/c", &bat_path.to_string_lossy()])
+            .current_dir(engine.root_dir())
+            .env("NO_UPDATE_CHECK", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd.spawn().map_err(|e| {
+            logs::error(
+                "zapret",
+                &format!("failed to start {}: {e}", engine.exe_name()),
+            );
+            format!("failed to start {}: {e}", engine.exe_name())
+        })?
+    };
+    #[cfg(not(windows))]
+    let mut child = {
+        let args = strategy::winws_args_for(engine, bat_name)?;
+        logs::append(
             "zapret",
-            &format!("failed to start {}: {e}", engine.exe_name()),
+            &format!("{} args: {}", engine.exe_name(), args.join(" ")),
         );
-        format!("failed to start {}: {e}", engine.exe_name())
-    })?;
+        let mut cmd = crate::util::hidden_command(&exe.to_string_lossy());
+        cmd.args(&args)
+            .current_dir(engine.bin_dir())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd.spawn().map_err(|e| {
+            logs::error(
+                "zapret",
+                &format!("failed to start {}: {e}", engine.exe_name()),
+            );
+            format!("failed to start {}: {e}", engine.exe_name())
+        })?
+    };
+
     logs::append(
         "zapret",
-        &format!("{} started (pid {})", engine.exe_name(), child.id()),
+        &format!("{} launch pid {}", engine.exe_name(), child.id()),
     );
 
     if let Some(stdout) = child.stdout.take() {
@@ -211,6 +246,27 @@ pub fn start_strategy(state: &AppState, bat_name: &str) -> Result<(), String> {
                 logs::append_raw("zapret", &line);
             }
         });
+    }
+
+    // Wait for the real engine process (bat uses `start`, so cmd may exit).
+    let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < ready_deadline {
+        if winws_running() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    if !winws_running() {
+        let _ = child.kill();
+        let _ = child.wait();
+        force_kill_engine_exes();
+        let msg = format!(
+            "{} did not stay running after '{}'",
+            engine.exe_name(),
+            bat_name
+        );
+        logs::error("zapret", &msg);
+        return Err(msg);
     }
 
     *crate::util::lock_mutex(&state.zapret_child) = Some(child);

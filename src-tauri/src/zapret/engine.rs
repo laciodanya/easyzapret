@@ -106,9 +106,13 @@ pub struct EngineSwitchResult {
 
 static ENGINE_SWITCH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Stops the Windows zapret service, kills both engines, and removes WinDivert.
+/// Stops the zapret Windows service (deleted so it can be recreated for the
+/// new engine), kills both binaries, and stops WinDivert — but does **not**
+/// delete the WinDivert SCM entries. Deleting them left winws2 unable to
+/// reopen the driver until a full reinstall, which looked like “Zapret starts
+/// then immediately dies” after switching to Zapret 2.
 pub fn teardown_both_engines(state: &AppState) {
-    super::service::ensure_zapret_released(state, true);
+    super::service::release_for_engine_switch(state);
     super::process::force_kill_engine_exes();
     super::process::wait_for_engine_exes_exit(std::time::Duration::from_secs(8));
 }
@@ -139,11 +143,8 @@ pub async fn set_zapret_engine(
         None
     };
 
-    {
-        let owned = state.inner();
-        teardown_both_engines(owned);
-    }
-
+    // Install before teardown so a failed download does not leave the user
+    // with both engines stopped and the toggle still on Zapret 1.
     if target == Engine::Zapret2 && !target.is_installed() {
         crate::updates::install_zapret2(app.clone()).await?;
     }
@@ -155,24 +156,48 @@ pub async fn set_zapret_engine(
         });
     }
 
+    {
+        let owned = state.inner();
+        teardown_both_engines(owned);
+    }
+
+    // Prefer an existing per-engine strategy; otherwise pick general.bat / first.
+    let fallback_bat = previous_strategy_for_service
+        .filter(|name| target.root_dir().join(name).is_file())
+        .or_else(|| {
+            super::strategy::list_strategies_for(target)
+                .ok()
+                .and_then(|list| {
+                    list.iter()
+                        .find(|s| s.eq_ignore_ascii_case("general.bat"))
+                        .cloned()
+                        .or_else(|| list.into_iter().next())
+                })
+        });
+
     let mut show_tour = false;
     let next_settings = settings::update(|s| {
         s.engine = target;
         if target == Engine::Zapret2 && !s.zapret2_tour_seen {
             show_tour = true;
         }
+        let has_strategy = match target {
+            Engine::Zapret1 => s.selected_strategy.is_some(),
+            Engine::Zapret2 => s.selected_strategy_zapret2.is_some(),
+        };
+        if !has_strategy {
+            if let Some(bat) = &fallback_bat {
+                match target {
+                    Engine::Zapret1 => s.selected_strategy = Some(bat.clone()),
+                    Engine::Zapret2 => s.selected_strategy_zapret2 = Some(bat.clone()),
+                }
+            }
+        }
     })?;
 
     let mut service_reinstalled = false;
     if service_was_installed {
-        let bat = selected_strategy(target)
-            .or(previous_strategy_for_service)
-            .filter(|name| target.root_dir().join(name).is_file())
-            .or_else(|| {
-                super::strategy::list_strategies_for(target)
-                    .ok()
-                    .and_then(|list| list.into_iter().next())
-            });
+        let bat = selected_strategy(target).or(fallback_bat);
         if let Some(bat) = bat {
             match super::service::install_zapret_service(bat) {
                 Ok(()) => service_reinstalled = true,

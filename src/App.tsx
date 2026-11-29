@@ -9,6 +9,7 @@ import { SetupModal } from "./components/SetupModal";
 import { UpdatesModal } from "./components/UpdatesModal";
 import { WhatsNewModal } from "./components/WhatsNewModal";
 import { Toasts } from "./components/Toasts";
+import { Zapret2Tour } from "./components/Zapret2Tour";
 import { HomePage } from "./pages/Home";
 import { ZapretPage } from "./pages/Zapret";
 import { AutopilotPage } from "./pages/Autopilot";
@@ -34,6 +35,8 @@ export default function App() {
   const appInfo = useStore((s) => s.appInfo);
   const init = useStore((s) => s.init);
   const refreshStatus = useStore((s) => s.refreshStatus);
+  const zapret2TourOpen = useStore((s) => s.zapret2TourOpen);
+  const closeZapret2Tour = useStore((s) => s.closeZapret2Tour);
   const scroller = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -122,6 +125,7 @@ export default function App() {
       <SetupModal />
       <UpdatesModal />
       <WhatsNewModal />
+      <Zapret2Tour open={zapret2TourOpen} onClose={closeZapret2Tour} />
       <Toasts />
     </div>
   );

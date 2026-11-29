@@ -3,13 +3,12 @@ import { useTranslation } from "react-i18next";
 import { api } from "../lib/api";
 import { errText } from "../lib/errors";
 import { formatClock } from "../lib/format";
-import { activeStrategy, HOME_SERVICES, useStore } from "../lib/store";
+import { activeStrategy, HOME_SERVICES, mergeSettings, useStore } from "../lib/store";
 import { waitForStatus } from "../lib/status";
 import type { ServiceHealth, ZapretEngine } from "../lib/types";
 import { Icon, type IconName } from "../components/icons";
 import { PowerButton } from "../components/PowerButton";
 import { StrategyPickerModal } from "../components/StrategyPickerModal";
-import { Zapret2Tour } from "../components/Zapret2Tour";
 import {
   Badge,
   ConfirmModal,
@@ -88,7 +87,7 @@ export function HomePage() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [engineConfirm, setEngineConfirm] = useState<ZapretEngine | null>(null);
   const [engineBusy, setEngineBusy] = useState(false);
-  const [tourOpen, setTourOpen] = useState(false);
+  const openZapret2Tour = useStore((s) => s.openZapret2Tour);
 
   const zapret = status?.zapret;
   const tg = status?.tg;
@@ -121,7 +120,7 @@ export function HomePage() {
     setError(null);
     try {
       const result = await api.setZapretEngine(engineConfirm);
-      useStore.setState({ settings: result.settings });
+      useStore.setState({ settings: mergeSettings(result.settings) });
       await Promise.all([
         useStore.getState().refreshComponents(),
         useStore.getState().refreshStrategies(),
@@ -132,10 +131,13 @@ export function HomePage() {
         result.engine === "zapret2" ? t("engine.switchedTo2") : t("engine.switchedTo1"),
         "ok",
       );
-      if (result.showTour) setTourOpen(true);
+      if (result.showTour) openZapret2Tour();
     } catch (e) {
       setError(errText(t, e));
       toast(errText(t, e), "fail");
+      // Teardown may have stopped the previous engine — refresh so the UI
+      // doesn't keep showing a stale "running" state.
+      void useStore.getState().refreshStatus();
     } finally {
       setEngineBusy(false);
     }
@@ -392,15 +394,6 @@ export function HomePage() {
         </div>
       </ConfirmModal>
 
-      <Zapret2Tour
-        open={tourOpen}
-        onClose={() => {
-          setTourOpen(false);
-          void api.dismissZapret2Tour().then((next) => {
-            useStore.setState({ settings: next });
-          });
-        }}
-      />
     </div>
   );
 }

@@ -387,6 +387,17 @@ pub fn install_zapret_service(strategy_file: String) -> Result<(), String> {
 /// removes the zapret / WinDivert SCM entries so nothing can respawn winws
 /// while zapret/bin files are being replaced (mirrors installer hooks.nsh).
 pub fn ensure_zapret_released(state: &AppState, delete_services: bool) {
+    release_engines(state, delete_services, delete_services);
+}
+
+/// Engine switch teardown: delete the `zapret` service (so it can be recreated
+/// under winws2) but only *stop* WinDivert — deleting WinDivert14 left the
+/// next start unable to open the driver.
+pub fn release_for_engine_switch(state: &AppState) {
+    release_engines(state, true, false);
+}
+
+fn release_engines(state: &AppState, delete_zapret_service: bool, delete_windivert: bool) {
     #[cfg(windows)]
     {
         for _ in 0..3 {
@@ -400,13 +411,13 @@ pub fn ensure_zapret_released(state: &AppState, delete_services: bool) {
 
     #[cfg(windows)]
     {
-        if delete_services {
+        if delete_zapret_service {
             let _ = run_capture("sc", &["delete", "zapret"]);
         }
         for name in ["WinDivert", "WinDivert14"] {
             let _ = run_capture("net", &["stop", name]);
             let _ = run_capture("sc", &["stop", name]);
-            if delete_services {
+            if delete_windivert {
                 let _ = run_capture("sc", &["delete", name]);
             }
         }
@@ -416,7 +427,7 @@ pub fn ensure_zapret_released(state: &AppState, delete_services: bool) {
 
     #[cfg(not(windows))]
     {
-        let _ = delete_services;
+        let _ = (delete_zapret_service, delete_windivert);
     }
 }
 

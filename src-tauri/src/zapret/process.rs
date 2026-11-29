@@ -256,7 +256,10 @@ pub fn start_strategy(state: &AppState, bat_name: &str) -> Result<(), String> {
             return Err(msg);
         }
         Ok(None) => {}
-        Err(e) => logs::error("zapret", &format!("could not poll {}: {e}", engine.exe_name())),
+        Err(e) => logs::error(
+            "zapret",
+            &format!("could not poll {}: {e}", engine.exe_name()),
+        ),
     }
 
     *crate::util::lock_mutex(&state.zapret_child) = Some(child);

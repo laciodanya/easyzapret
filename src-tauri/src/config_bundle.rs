@@ -226,12 +226,19 @@ pub fn export_settings(app: tauri::AppHandle) -> Result<String, String> {
 fn normalize_share_key(raw: &str) -> Result<String, String> {
     // pastes.dev keys are case-sensitive — only normalize the EZ- prefix.
     let trimmed = raw.trim().replace([' ', '\n', '\r', '\t'], "");
-    let key = if let Some(rest) = trimmed.strip_prefix("EZ-").or_else(|| trimmed.strip_prefix("ez-"))
+    let key = if let Some(rest) = trimmed
+        .strip_prefix("EZ-")
+        .or_else(|| trimmed.strip_prefix("ez-"))
     {
         format!("EZ-{rest}")
-    } else if let Some(rest) = trimmed.strip_prefix("EZ").or_else(|| trimmed.strip_prefix("ez")) {
+    } else if let Some(rest) = trimmed
+        .strip_prefix("EZ")
+        .or_else(|| trimmed.strip_prefix("ez"))
+    {
         if rest.starts_with('1') && rest.get(1..2) == Some(".") {
-            return Err("legacy EZ1.… keys are no longer supported — create a new short key".into());
+            return Err(
+                "legacy EZ1.… keys are no longer supported — create a new short key".into(),
+            );
         }
         format!("EZ-{rest}")
     } else {
@@ -306,10 +313,7 @@ pub async fn export_settings_key(app: tauri::AppHandle) -> Result<String, String
     };
     let code = format!("{KEY_PREFIX}{paste_key}");
     if code.len() > KEY_MAX_LEN {
-        return Err(format!(
-            "paste key too long ({}); try again",
-            code.len()
-        ));
+        return Err(format!("paste key too long ({}); try again", code.len()));
     }
     Ok(code)
 }
@@ -478,7 +482,10 @@ mod tests {
 
     #[test]
     fn normalizes_short_share_keys() {
-        assert_eq!(normalize_share_key("ez-Ab12Cd34Ef").unwrap(), "EZ-Ab12Cd34Ef");
+        assert_eq!(
+            normalize_share_key("ez-Ab12Cd34Ef").unwrap(),
+            "EZ-Ab12Cd34Ef"
+        );
         assert!(normalize_share_key("EZ-").is_err());
         assert!(normalize_share_key(&format!("EZ-{}", "a".repeat(30))).is_err());
     }

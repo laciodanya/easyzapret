@@ -12,6 +12,37 @@ use tokio::process::{Child, Command};
 const DESTINATION: &str = "198.51.100.42";
 const CLIENT_ID: &str = "604bc840-5701-4c54-9273-11907fde01a7";
 
+async fn wait_for_tunnel_adapter(client: &mut Child) {
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            if let Some(status) = client.try_wait().unwrap() {
+                panic!("client exited before the TUN adapter appeared: {status}");
+            }
+            let ready = Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    &format!(
+                        "if (Get-NetAdapter -Name '{}' -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}",
+                        config::TUN_NAME
+                    ),
+                ])
+                .status()
+                .await
+                .map(|status| status.success())
+                .unwrap_or(false);
+            if ready {
+                // Routes are installed just after the adapter alias becomes visible.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("TUN adapter {} did not appear", config::TUN_NAME));
+}
+
 async fn start_core(
     directory: &Path,
     name: &str,
@@ -133,8 +164,12 @@ async fn transfers_data_through_packaged_engines_and_windows_tunnel() {
         local_port,
     )
     .await;
+    if test_tun {
+        wait_for_tunnel_adapter(&mut client).await;
+    }
 
     for direct_socket in [false, true].into_iter().take(requests) {
+        let path = if direct_socket { "tun" } else { "proxy" };
         let mut http = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(10));
@@ -148,13 +183,13 @@ async fn transfers_data_through_packaged_engines_and_windows_tunnel() {
             .get(format!("http://{DESTINATION}/probe"))
             .send()
             .await
-            .unwrap()
+            .unwrap_or_else(|error| panic!("{path} probe failed: {error}"))
             .error_for_status()
-            .unwrap()
+            .unwrap_or_else(|error| panic!("{path} probe status failed: {error}"))
             .text()
             .await
-            .unwrap();
-        assert_eq!(body, token);
+            .unwrap_or_else(|error| panic!("{path} probe body failed: {error}"));
+        assert_eq!(body, token, "{path} probe returned unexpected body");
     }
     responder.await.unwrap();
     client.kill().await.unwrap();

@@ -1,8 +1,14 @@
 //! Shareable EasyZapret config: app settings, user lists and Service tab state.
 //!
-//! The JSON can be saved, sent to another PC and imported there. Component
-//! install versions and machine-local autopilot network memory are not included.
+//! Share as a pasteable key (`EZ1.…`, CS-style) or as JSON. Component install
+//! versions and machine-local autopilot network memory are not included.
 
+use std::io::{Read, Write};
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use flate2::read::DeflateDecoder;
+use flate2::write::DeflateEncoder;
+use flate2::Compression;
 use serde::{Deserialize, Serialize};
 
 use crate::settings::{self, Settings};
@@ -11,6 +17,8 @@ use crate::zapret::{self, strategy};
 
 const FORMAT: &str = "easyzapret-config";
 const FORMAT_VERSION: u32 = 2;
+/// Prefix for the compact share key (deflate + base64url of the JSON bundle).
+const KEY_PREFIX: &str = "EZ1.";
 
 const LIST_FILES: &[&str] = &[
     "list-general-user.txt",
@@ -190,9 +198,7 @@ fn apply_service(service: &ServiceBundle, warnings: &mut Vec<String>) -> bool {
     ok
 }
 
-/// Builds a portable JSON config that can be shared between installs.
-#[tauri::command]
-pub fn export_settings(app: tauri::AppHandle) -> Result<String, String> {
+fn build_bundle(app: &tauri::AppHandle) -> Result<ConfigBundle, String> {
     let settings = settings::load();
     let mut lists = std::collections::BTreeMap::new();
     for name in LIST_FILES {
@@ -201,7 +207,7 @@ pub fn export_settings(app: tauri::AppHandle) -> Result<String, String> {
         }
     }
 
-    let bundle = ConfigBundle {
+    Ok(ConfigBundle {
         format: FORMAT.into(),
         format_version: FORMAT_VERSION,
         exported_at: Some(chrono::Utc::now().to_rfc3339()),
@@ -209,13 +215,58 @@ pub fn export_settings(app: tauri::AppHandle) -> Result<String, String> {
         settings: settings_for_export(&settings)?,
         service: Some(collect_service()),
         lists,
-    };
+    })
+}
+
+/// Builds a portable JSON config that can be shared between installs.
+#[tauri::command]
+pub fn export_settings(app: tauri::AppHandle) -> Result<String, String> {
+    let bundle = build_bundle(&app)?;
     serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())
 }
 
-fn parse_bundle(json: &str) -> Result<ConfigBundle, String> {
+/// Compact pasteable share key (`EZ1.…`), similar to a CS crosshair code.
+#[tauri::command]
+pub fn export_settings_key(app: tauri::AppHandle) -> Result<String, String> {
+    let json = export_settings(app)?;
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    encoder
+        .write_all(json.as_bytes())
+        .map_err(|e| format!("failed to compress config: {e}"))?;
+    let compressed = encoder
+        .finish()
+        .map_err(|e| format!("failed to compress config: {e}"))?;
+    Ok(format!(
+        "{KEY_PREFIX}{}",
+        URL_SAFE_NO_PAD.encode(compressed)
+    ))
+}
+
+fn decode_share_key(key: &str) -> Result<String, String> {
+    let body = key
+        .trim()
+        .strip_prefix(KEY_PREFIX)
+        .ok_or_else(|| "not an EasyZapret share key".to_string())?;
+    let compressed = URL_SAFE_NO_PAD
+        .decode(body.as_bytes())
+        .map_err(|e| format!("invalid share key encoding: {e}"))?;
+    let mut decoder = DeflateDecoder::new(compressed.as_slice());
+    let mut json = String::new();
+    decoder
+        .read_to_string(&mut json)
+        .map_err(|e| format!("invalid share key payload: {e}"))?;
+    Ok(json)
+}
+
+fn parse_bundle(raw: &str) -> Result<ConfigBundle, String> {
+    let json = if raw.trim_start().starts_with(KEY_PREFIX) {
+        decode_share_key(raw)?
+    } else {
+        raw.to_string()
+    };
+
     let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|e| format!("invalid config JSON: {e}"))?;
+        serde_json::from_str(&json).map_err(|e| format!("invalid config JSON: {e}"))?;
 
     // Legacy v1: flat settings object with easyzapretExportVersion.
     if value
@@ -332,5 +383,24 @@ mod tests {
     fn rejects_unknown_format() {
         let err = parse_bundle(r#"{"format":"other","formatVersion":1}"#).unwrap_err();
         assert!(err.contains("not an EasyZapret config") || err.contains("invalid"));
+    }
+
+    #[test]
+    fn share_key_roundtrip() {
+        let raw = json!({
+            "format": "easyzapret-config",
+            "formatVersion": 2,
+            "settings": { "theme": "dark" },
+            "lists": {}
+        })
+        .to_string();
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(raw.as_bytes()).unwrap();
+        let key = format!(
+            "{KEY_PREFIX}{}",
+            URL_SAFE_NO_PAD.encode(encoder.finish().unwrap())
+        );
+        let bundle = parse_bundle(&key).unwrap();
+        assert_eq!(bundle.settings["theme"], "dark");
     }
 }

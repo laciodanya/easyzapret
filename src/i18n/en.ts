@@ -280,12 +280,12 @@ export default {
         text: "When the window is minimized, autopilot posts a Windows notification for strategy switches, degraded services and new networks.",
       },
       settings: {
-        title: "Shareable config",
-        text: "From Settings you can save a JSON with all app options, lists and Service settings — then share it or restore it after reinstalling.",
+        title: "Config key",
+        text: "In Settings next to the app update row — copy or paste an EZ1.… key like a CS crosshair code.",
       },
       warp: {
         title: "ExitLag and GearUP conflicts",
-        text: "The WARP page detects ExitLag, GearUP and similar tools and warns that they often break Zapret + WARP.",
+        text: "The Service tab detects ExitLag, GearUP and similar tools and can close them with one button.",
       },
       deps: {
         title: "Dependencies and releases",
@@ -382,6 +382,12 @@ export default {
     runDiagnostics: "Run diagnostics",
     removeConflicts: "Remove conflicting services",
     conflictsRemoved: "Removed: {{list}}",
+    appsConflictTitle: "Conflicting apps",
+    appsConflictText:
+      "Currently running: {{apps}}. These often break Zapret (and WARP). You can close them here.",
+    appsConflictClear: "Close processes",
+    appsConflictCleared: "Closed: {{list}}",
+    appsConflictNone: "No conflicting apps detected",
     diag: {
       bfe: "Base Filtering Engine",
       proxy: "System proxy",
@@ -513,10 +519,7 @@ export default {
     worksTogetherTitle: "They work together",
     connectionTipsTitle: "If the connection is unstable",
     conflictNote:
-      "Try WARP + DoH and reset the keys. Close ExitLag, GearUP and other bypass tools — they conflict with Zapret + WARP. Watching YouTube through WARP + Tor makes a very long route and the connection can stay unstable.",
-    conflictsDetectedTitle: "Conflicting apps detected",
-    conflictsDetectedText:
-      "Currently running: {{apps}}. These often interfere with Cloudflare WARP. Close them and try again.",
+      "Try WARP + DoH and reset the keys. Close ExitLag, GearUP and similar tools from the Service tab. Watching YouTube through WARP + Tor makes a very long route and the connection can stay unstable.",
   },
   logs: {
     title: "Logs",
@@ -612,12 +615,16 @@ export default {
     updateConfirmTg:
       "Telegram Proxy will be stopped before updating (TgWsProxy is closed). You can start it again afterwards. Continue?",
     updateContinue: "Stop and update",
-    backupTitle: "EasyZapret config",
-    backupDesc:
-      "One JSON file with all app settings, domain/IP lists and Service tab options. Save it for yourself or share it with someone else. Component versions and the system hosts file are not included.",
-    exportSettings: "Export config",
-    importSettings: "Import config",
-    exportDone: "Config saved to a file",
+    shareKey: "Config key",
+    shareKeyCopy: "Copy key",
+    shareKeyPaste: "Paste key",
+    shareKeyHint:
+      "Like a CS crosshair code: copy the key, send it to a friend — they paste it here. Includes settings, lists and Service options.",
+    shareKeyCopied: "Key copied to clipboard",
+    shareKeyEmpty: "Clipboard has no EZ1.… key",
+    shareKeyModalTitle: "Paste config key",
+    shareKeyModalPlaceholder: "EZ1.…",
+    shareKeyApply: "Apply",
     importDone: "Config applied (lists: {{lists}}). Restart Zapret if it is running.",
     importDoneWithWarnings:
       "Config applied (lists: {{lists}}) with {{warnings}} warning(s). Restart Zapret if it is running.",

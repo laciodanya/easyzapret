@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import i18n, { systemLanguage } from "../i18n";
 import { api } from "../lib/api";
 import { installAppUpdate, type AppUpdateProgress } from "../lib/appUpdate";
+import { copyText, readClipboardText } from "../lib/clipboard";
 import { errText } from "../lib/errors";
 import { toast } from "../lib/toast";
 import { applyTheme, useStore } from "../lib/store";
@@ -12,6 +13,8 @@ import {
   Badge,
   Button,
   ConfirmModal,
+  Input,
+  Modal,
   Note,
   PageHeader,
   Panel,
@@ -56,8 +59,9 @@ export function SettingsPage() {
   const [checking, setChecking] = useState(false);
   const [appInstalling, setAppInstalling] = useState<AppUpdateProgress | null>(null);
   const [confirm, setConfirm] = useState<"zapret" | "tgproxy" | null>(null);
-  const [backupBusy, setBackupBusy] = useState<"export" | "import" | null>(null);
-  const importInputRef = useRef<HTMLInputElement>(null);
+  const [shareBusy, setShareBusy] = useState<"copy" | "import" | null>(null);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareKeyDraft, setShareKeyDraft] = useState("");
 
   useEffect(() => {
     let un: UnlistenFn | null = null;
@@ -122,35 +126,41 @@ export function SettingsPage() {
     }
   }
 
-  async function exportSettings() {
-    setBackupBusy("export");
+  async function copyShareKey() {
+    setShareBusy("copy");
     try {
-      const json = await api.exportSettings();
-      const blob = new Blob([json], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `easyzapret-config-${appInfo?.version ?? "backup"}.json`;
-      anchor.click();
-      URL.revokeObjectURL(url);
-      toast(t("settings.exportDone"), "ok");
+      const key = await api.exportSettingsKey();
+      const ok = await copyText(key);
+      toast(ok ? t("settings.shareKeyCopied") : key.slice(0, 48) + "…", ok ? "ok" : "info");
     } catch (e) {
       toast(errText(t, e), "fail");
     } finally {
-      setBackupBusy(null);
+      setShareBusy(null);
     }
   }
 
-  async function importSettingsFile(file: File | null) {
-    if (!file) return;
-    setBackupBusy("import");
+  async function openShareImport() {
+    const clip = (await readClipboardText())?.trim() ?? "";
+    setShareKeyDraft(clip.startsWith("EZ1.") ? clip : "");
+    setShareModalOpen(true);
+  }
+
+  async function applyShareKey() {
+    const key = shareKeyDraft.trim();
+    if (!key) {
+      toast(t("settings.shareKeyEmpty"), "fail");
+      return;
+    }
+    setShareBusy("import");
     try {
-      const json = await file.text();
-      const result = await api.importSettings(json);
+      const result = await api.importSettings(key);
       const lang = result.settings.language ?? systemLanguage();
       if (i18n.language !== lang) await i18n.changeLanguage(lang);
       applyTheme(result.settings.theme);
       useStore.setState({ settings: result.settings });
+      await Promise.all([refreshComponents(), refreshStrategies()]);
+      setShareModalOpen(false);
+      setShareKeyDraft("");
       if (result.warnings.length > 0) {
         toast(
           t("settings.importDoneWithWarnings", {
@@ -165,8 +175,7 @@ export function SettingsPage() {
     } catch (e) {
       toast(errText(t, e), "fail");
     } finally {
-      setBackupBusy(null);
-      if (importInputRef.current) importInputRef.current.value = "";
+      setShareBusy(null);
     }
   }
 
@@ -336,38 +345,6 @@ export function SettingsPage() {
         </Row>
       </Panel>
 
-      <Panel title={t("settings.backupTitle")} description={t("settings.backupDesc")}>
-        <Row title={t("settings.exportSettings")}>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={backupBusy !== null}
-            onClick={() => void exportSettings()}
-          >
-            {backupBusy === "export" && <Spinner size={14} />}
-            {t("settings.exportSettings")}
-          </Button>
-        </Row>
-        <Row title={t("settings.importSettings")}>
-          <input
-            ref={importInputRef}
-            type="file"
-            accept="application/json,.json"
-            className="hidden"
-            onChange={(e) => void importSettingsFile(e.target.files?.[0] ?? null)}
-          />
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={backupBusy !== null}
-            onClick={() => importInputRef.current?.click()}
-          >
-            {backupBusy === "import" && <Spinner size={14} />}
-            {t("settings.importSettings")}
-          </Button>
-        </Row>
-      </Panel>
-
       <Panel title={t("settings.about")}>
         <Row
           title={`EasyZapret ${appInfo?.version ?? ""}`}
@@ -381,6 +358,24 @@ export function SettingsPage() {
             ) : undefined
           }
         >
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={shareBusy !== null || appBusy}
+            onClick={() => void copyShareKey()}
+            title={t("settings.shareKeyHint")}
+          >
+            {shareBusy === "copy" && <Spinner size={14} />}
+            {t("settings.shareKeyCopy")}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={shareBusy !== null || appBusy}
+            onClick={() => void openShareImport()}
+          >
+            {t("settings.shareKeyPaste")}
+          </Button>
           {appUpdate?.updateAvailable && (
             <>
               {appUpdate.releaseUrl && !appBusy && (
@@ -397,6 +392,7 @@ export function SettingsPage() {
             </>
           )}
         </Row>
+        <p className="pb-3 text-xs text-faint">{t("settings.shareKeyHint")}</p>
         {appBusy && appProgress != null && (
           <div className="pb-4">
             <ProgressBar value={appProgress} />
@@ -437,6 +433,41 @@ export function SettingsPage() {
       >
         {confirm === "tgproxy" ? t("settings.updateConfirmTg") : t("settings.updateConfirmZapret")}
       </ConfirmModal>
+
+      <Modal
+        open={shareModalOpen}
+        title={t("settings.shareKeyModalTitle")}
+        onClose={() => {
+          if (shareBusy === null) setShareModalOpen(false);
+        }}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="ghost"
+              disabled={shareBusy !== null}
+              onClick={() => setShareModalOpen(false)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={shareBusy !== null || !shareKeyDraft.trim()}
+              onClick={() => void applyShareKey()}
+            >
+              {shareBusy === "import" && <Spinner size={14} />}
+              {t("settings.shareKeyApply")}
+            </Button>
+          </div>
+        }
+      >
+        <Input
+          value={shareKeyDraft}
+          onChange={(e) => setShareKeyDraft(e.target.value)}
+          placeholder={t("settings.shareKeyModalPlaceholder")}
+          className="font-mono text-xs"
+          autoFocus
+        />
+      </Modal>
     </div>
   );
 }

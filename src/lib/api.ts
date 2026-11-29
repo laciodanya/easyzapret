@@ -84,7 +84,10 @@ export const api = {
   patchSettings: (patch: Record<string, unknown>) =>
     call<Settings>("patch_settings", { patch }),
   exportSettings: () => call<string>("export_settings"),
+  exportSettingsKey: () => call<string>("export_settings_key"),
   importSettings: (json: string) => call<ConfigImportResult>("import_settings", { json }),
+  listConflictApps: () => call<string[]>("list_conflict_apps"),
+  killConflictApps: () => call<string[]>("kill_conflict_apps"),
 
   // components / updates
   getComponentsState: () => call<ComponentsState>("get_components_state"),
@@ -140,7 +143,8 @@ export const api = {
   warpResetKeys: () => call<void>("warp_reset_keys"),
   /** Resolves with the mode warp-cli actually reports after the change. */
   warpSetMode: (mode: "warp" | "doh" | "warp+doh") => call<string>("warp_set_mode", { mode }),
-  warpConflictApps: () => call<string[]>("warp_conflict_apps"),
+  /** @deprecated conflicts live on Service; kept for older UI. */
+  warpConflictApps: () => call<string[]>("list_conflict_apps"),
 
   // autopilot
   getAutopilotStatus: () => call<AutopilotStatus>("get_autopilot_status"),

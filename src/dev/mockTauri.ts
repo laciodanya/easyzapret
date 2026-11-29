@@ -152,8 +152,18 @@ const handlers: Record<string, Handler> = {
       null,
       2,
     ),
+  export_settings_key: () => "EZ1.mock-share-key-for-dev",
   import_settings: (a) => {
-    const incoming = JSON.parse(String(a.json ?? "{}")) as Record<string, unknown>;
+    const raw = String(a.json ?? "{}").trim();
+    if (raw.startsWith("EZ1.") && !raw.includes("{")) {
+      return {
+        settings: state.settings,
+        listsWritten: 1,
+        serviceApplied: true,
+        warnings: [],
+      };
+    }
+    const incoming = JSON.parse(raw) as Record<string, unknown>;
     const settingsBlob =
       incoming.format === "easyzapret-config" && incoming.settings
         ? (incoming.settings as Record<string, unknown>)
@@ -316,6 +326,8 @@ const handlers: Record<string, Handler> = {
     return state.warpMode;
   },
   warp_reset_keys: () => undefined,
+  list_conflict_apps: () => ["ExitLag"],
+  kill_conflict_apps: () => ["ExitLag"],
   warp_conflict_apps: () => ["ExitLag"],
   check_updates: () => [
     { component: "zapret", installed: "1.10.4", latest: "1.10.4", updateAvailable: false, releaseUrl: null, error: null },

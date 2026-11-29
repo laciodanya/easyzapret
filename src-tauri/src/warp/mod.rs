@@ -13,19 +13,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::State;
 
-use crate::util::{self, run_capture};
+use crate::util::run_capture;
 use crate::{logs, AppState};
-
-/// Process-name substrings that commonly break WARP + Zapret together.
-const CONFLICT_MARKERS: &[(&str, &str)] = &[
-    ("exitlag", "ExitLag"),
-    ("gearup", "GearUP"),
-    ("gear up", "GearUP"),
-    ("wtfast", "WTFast"),
-    ("mudfish", "Mudfish"),
-    ("goodbyedpi", "GoodbyeDPI"),
-    ("zapretgui", "ZapretGUI"),
-];
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -364,28 +353,10 @@ pub fn disconnect_quiet() {
     }
 }
 
-/// Detects third-party bypass / gaming-VPN tools that often conflict with WARP.
+/// Kept for older frontend builds; conflicts live on the Service tab now.
 #[tauri::command]
 pub fn warp_conflict_apps() -> Vec<String> {
-    let Some(sys) = util::process_snapshot() else {
-        return Vec::new();
-    };
-    let mut found = Vec::new();
-    for process in sys.processes().values() {
-        let name = process.name().to_string_lossy().to_ascii_lowercase();
-        let exe = process
-            .exe()
-            .map(|p| p.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
-        let haystack = format!("{name} {exe}");
-        for (marker, label) in CONFLICT_MARKERS {
-            if haystack.contains(marker) && !found.iter().any(|x| x == label) {
-                found.push((*label).to_string());
-            }
-        }
-    }
-    found.sort();
-    found
+    crate::conflicts::list_conflict_apps()
 }
 
 #[cfg(test)]

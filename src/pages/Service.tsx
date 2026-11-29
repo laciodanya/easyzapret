@@ -83,6 +83,7 @@ export function ServicePage() {
   const [confirmDiscord, setConfirmDiscord] = useState(false);
   const [hosts, setHosts] = useState<HostsCheck | null>(null);
   const [diag, setDiag] = useState<DiagItem[] | null>(null);
+  const [conflictApps, setConflictApps] = useState<string[]>([]);
   const diagResults = useRef<HTMLDivElement>(null);
 
   const zapret = status?.zapret;
@@ -112,6 +113,24 @@ export function ServicePage() {
     void loadServiceSettings();
     void loadFakes();
   }, [engine]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const refreshConflicts = async () => {
+      try {
+        const apps = await api.listConflictApps();
+        if (!cancelled) setConflictApps(apps);
+      } catch {
+        if (!cancelled) setConflictApps([]);
+      }
+    };
+    void refreshConflicts();
+    const timer = window.setInterval(() => void refreshConflicts(), 8000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   // Results land far below the fold, so bring them into view as soon as they exist.
   useEffect(() => {
@@ -157,6 +176,38 @@ export function ServicePage() {
           })}
         </Note>
       )}
+
+      {conflictApps.length > 0 && (
+        <Note
+          tone="fail"
+          title={t("service.appsConflictTitle")}
+          action={
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={busy !== null}
+              onClick={() =>
+                void run("kill-apps", async () => {
+                  const closed = await api.killConflictApps();
+                  setConflictApps(await api.listConflictApps());
+                  toast(
+                    t("service.appsConflictCleared", {
+                      list: closed.join(", ") || "—",
+                    }),
+                    "ok",
+                  );
+                })
+              }
+            >
+              {busy === "kill-apps" && <Spinner size={14} />}
+              {t("service.appsConflictClear")}
+            </Button>
+          }
+        >
+          {t("service.appsConflictText", { apps: conflictApps.join(", ") })}
+        </Note>
+      )}
+
       <Panel
         title={t("service.statusBlock")}
         action={

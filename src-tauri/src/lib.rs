@@ -2,6 +2,7 @@ mod admin;
 mod autopilot;
 mod autostart;
 mod config_bundle;
+mod conflicts;
 mod logs;
 mod network;
 mod paths;
@@ -370,7 +371,10 @@ pub fn run() {
             settings::get_settings,
             settings::patch_settings,
             config_bundle::export_settings,
+            config_bundle::export_settings_key,
             config_bundle::import_settings,
+            conflicts::list_conflict_apps,
+            conflicts::kill_conflict_apps,
             updates::install_component,
             updates::get_components_state,
             updates::check_updates,

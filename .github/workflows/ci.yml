@@ -62,18 +62,26 @@ jobs:
       - name: Lint
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - name: Setup Node for release asset checks
-        if: inputs.release_tag != ''
+      - name: Setup Node for VPN component checks
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - name: Prepare verified VPN archives for release tests
-        if: inputs.release_tag != ''
+      - name: Prepare packaged engines for Windows traffic tests
         shell: pwsh
         run: |
           node scripts/prepare-vpn-assets.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "EASYZAPRET_TEST_VPN_ARCHIVES=$env:GITHUB_WORKSPACE/src-tauri/vpn-components" >> $env:GITHUB_ENV
+          $archives = "$env:GITHUB_WORKSPACE/src-tauri/vpn-components"
+          "EASYZAPRET_TEST_VPN_ARCHIVES=$archives" >> $env:GITHUB_ENV
+          foreach ($asset in (Get-Content -Raw src-tauri/vpn-assets.json | ConvertFrom-Json)) {
+            $dir = Join-Path $env:RUNNER_TEMP $asset.name
+            Expand-Archive (Join-Path $archives $asset.archive) -DestinationPath $dir
+            $binary = Get-ChildItem $dir -Filter $asset.files[0] -File -Recurse -ErrorAction Stop
+            if (@($binary).Count -ne 1) { throw "Expected one $($asset.files[0])" }
+            $name = $asset.name.Replace('-', '').ToUpperInvariant()
+            "EASYZAPRET_TEST_$name=$($binary.FullName)" >> $env:GITHUB_ENV
+          }
+          "EASYZAPRET_TEST_WINDOWS_TUN=1" >> $env:GITHUB_ENV
       - name: Tests
         working-directory: src-tauri
         run: cargo test --locked --all-features

@@ -151,7 +151,7 @@ function ReportModal({ open, onClose }: { open: boolean; onClose: () => void }) 
 
 export function LogsPage() {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<Tab>("app");
+  const [tab, setTab] = useState<Tab>(() => useStore.getState().initialLogTab);
   const [content, setContent] = useState("");
   const [autoScroll, setAutoScroll] = useState(true);
   const [problemsOnly, setProblemsOnly] = useState(false);

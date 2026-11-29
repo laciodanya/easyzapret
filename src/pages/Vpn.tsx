@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import { useStore } from "../lib/store";
 import { toast } from "../lib/toast";
 import { vpnErrorText, type VpnDetails, type VpnProfile, type VpnRule, type VpnSettings } from "../lib/vpn";
+import { VpnConnectionError } from "../components/VpnConnectionError";
 import { VpnServerButton, VpnServerPicker } from "../components/VpnServerPicker";
 import { Badge, Button, ConfirmModal, Empty, IconButton, Input, Modal, Note, PageHeader,
   Panel, Row, Select, Spinner, Switch, Tabs } from "../components/ui";
@@ -15,12 +16,13 @@ export function VpnPage() {
   const appInfo = useStore((s) => s.appInfo);
   const status = useStore((s) => s.status);
   const refreshStatus = useStore((s) => s.refreshStatus);
-  const { vpnInstalling, vpnInstallProgress, vpnInstallError, installVpn, setPage } = useStore();
+  const { vpnInstalling, vpnInstallProgress, vpnInstallError, installVpn, vpnAction, vpnConnectionError, setVpnConnection, openVpnLog } = useStore();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [details, setDetails] = useState<VpnDetails | null>(null);
   const [draft, setDraft] = useState<VpnSettings | null>(null);
   const [tab, setTab] = useState("profiles");
-  const [busy, setBusy] = useState(false);
+  const [working, setBusy] = useState(false);
+  const busy = working || !!vpnAction;
   const busyRef = useRef(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -40,6 +42,7 @@ export function VpnPage() {
   const [latency, setLatency] = useState<number | null>(null);
 
   const vpn = status?.vpn ?? details?.status;
+  const connectionError = vpnConnectionError ?? vpn?.error;
   const running = vpn?.running ?? false;
   const installed = vpn?.installed ?? details?.status.installed ?? false;
   const dirty = !!draft && !!details && JSON.stringify(draft) !== JSON.stringify(details.settings);
@@ -57,7 +60,7 @@ export function VpnPage() {
   }
 
   async function perform(task: () => Promise<unknown>) {
-    if (busyRef.current) return;
+    if (busyRef.current || vpnAction) return;
     busyRef.current = true;
     setBusy(true);
     try {
@@ -109,20 +112,28 @@ export function VpnPage() {
   return (
     <>
       <PageHeader title="VPN" description={t("vpn.description")} action={
-        <Button variant={running ? "secondary" : "primary"} icon="power"
-          disabled={busy || vpnInstalling || unsupported || !details || (!running && (!installed || !selected || dirty || needsApps))}
-          onClick={() => void perform(async () => {
-            if (running) await api.vpnDisconnect();
-            else await api.vpnConnect();
+        <Button variant={running ? "secondary" : "primary"}
+          icon={vpnAction || vpnInstalling ? undefined : running ? "power" : !installed ? "download" : !selected ? "plus" : needsApps ? "sliders" : "power"}
+          disabled={busy || vpnInstalling || unsupported || !details || (!running && dirty)}
+          onClick={() => {
+            if (!running) {
+              if (!installed) { void installVpn(); return; }
+              if (!selected) { setImportOpen(true); return; }
+              if (needsApps) { setTab("routing"); return; }
+            }
             setLatency(null);
-          })}>
-          {busy && <Spinner size={14} />}
-          {running ? t("vpn.disconnect") : t("vpn.connect")}
+            void setVpnConnection(!running);
+          }}>
+          {(vpnAction || vpnInstalling) && <Spinner size={14} />}
+          {t(vpnAction ? `vpn.${vpnAction}` : vpnInstalling ? "vpn.installing" : running ? "vpn.disconnect" : !installed ? (vpnInstallError ? "vpn.retry" : "vpn.installTitle")
+            : !selected ? "vpn.add" : needsApps ? "vpn.openRouting" : "vpn.connect")}
         </Button>
       } />
       <div className="mb-6 flex flex-wrap items-center gap-3 text-[13px] text-muted">
-        <Badge tone={running ? "ok" : "off"}>{running ? t("vpn.connected") : t("vpn.disconnected")}</Badge>
-        {selected && <span className="min-w-0 max-w-[34ch] truncate">{selected.name}</span>}
+        <span role="status"><Badge tone={vpnAction ? "info" : running ? "ok" : connectionError ? "fail" : "off"}>
+          {t(vpnAction ? `vpn.${vpnAction}` : running ? "vpn.connected" : connectionError ? "vpn.connectionError" : "vpn.disconnected")}
+        </Badge></span>
+        {draft && <span>{t(`vpn.modes.${details?.settings.mode}`)}</span>}
         {running && <Button size="sm" variant="ghost" icon="activity" disabled={busy}
           onClick={() => void perform(async () => setLatency(await api.vpnTestConnection()))}>
           {latency === null ? t("vpn.test") : t("vpn.latency", { ms: latency })}
@@ -133,18 +144,18 @@ export function VpnPage() {
         {appInfo && !appInfo.isWindows && <Note>{t("vpn.windowsOnly")}</Note>}
         {loadError && <Note tone="fail" action={<Button size="sm" disabled={busy}
           onClick={() => void perform(async () => accept(await api.vpnDetails()))}>{t("vpn.retry")}</Button>}>{loadError}</Note>}
-        {vpn?.error && <Note tone="fail">{vpnErrorText(t, vpn.error)}</Note>}
+        {!vpnAction && connectionError && <VpnConnectionError error={connectionError} />}
         {switching && <Note tone="warn">{t("vpn.switchToVpn")}</Note>}
-        {installed && selected && needsApps && tab !== "routing" && <Note action={
-          <Button size="sm" onClick={() => setTab("routing")}>{t("vpn.openRouting")}</Button>
-        }>{t("vpn.errors.vpn_select_apps")}</Note>}
+        {installed && selected && needsApps && <Note title={t("vpn.chooseRouting")}>
+          {t("vpn.errors.vpn_select_apps")}
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button size="sm" disabled={busy || !draft || dirty} onClick={() => void perform(async () => {
+              if (draft) accept(await api.vpnSaveSettings({ ...draft, mode: "all" }));
+            })}>{t("vpn.useAllApps")}</Button>
+          </div>
+        </Note>}
         {(!installed || vpnInstalling) && !unsupported && (
-          <Note title={t("vpn.installTitle")} action={
-            <Button icon="download" disabled={busy || vpnInstalling}
-              onClick={() => void installVpn()}>
-              {t(vpnInstalling ? "vpn.installing" : vpnInstallError ? "vpn.retry" : "vpn.install")}
-            </Button>
-          }>
+          <Note title={t("vpn.components")}>
             {vpnInstalling ? (
               <div role="status" className="space-y-2">
                 <div className="flex items-center gap-2">
@@ -166,7 +177,7 @@ export function VpnPage() {
           </Note>
         )}
         {vpnInstallError && <Note tone="fail" action={
-          <Button size="sm" onClick={() => setPage("logs")}>{t("vpn.openLogs")}</Button>
+          <Button size="sm" onClick={openVpnLog}>{t("vpn.openVpnLog")}</Button>
         }>{vpnInstallError}</Note>}
         {dirty && <Note>{running ? t("vpn.pendingReconnect") : t("vpn.pendingSave")}</Note>}
       </div>
@@ -177,7 +188,7 @@ export function VpnPage() {
           { value: "settings", label: t("vpn.settings") },
         ]} />
         {tab === "profiles" && <div className="space-y-5">
-          <Panel title={t("vpn.profiles")} action={<Button icon="plus" disabled={busy || dirty}
+          <Panel title={t("vpn.profiles")} action={(details.profiles.length > 0 || !installed) && <Button icon="plus" disabled={busy || dirty}
             onClick={() => setImportOpen(true)}>{t("vpn.add")}</Button>}>
             {details.profiles.length === 0 ? <Empty>{t("vpn.noProfiles")}</Empty> : (
               <div className="py-3">

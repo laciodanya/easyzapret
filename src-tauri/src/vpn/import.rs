@@ -103,9 +103,13 @@ pub fn validate_profile(profile: &Profile) -> Result<(), String> {
         return Err("vpn_unsupported_protocol".into());
     }
     if profile.engine == "xray" {
+        let endpoint = profile.xray_endpoint();
         let credential = match protocol {
-            "vless" | "vmess" => profile.outbound.pointer("/settings/vnext/0/users/0/id"),
-            "trojan" | "shadowsocks" => profile.outbound.pointer("/settings/servers/0/password"),
+            "vless" | "vmess" if profile.outbound["settings"].get("address").is_some() => {
+                endpoint.get("id")
+            }
+            "vless" | "vmess" => endpoint.pointer("/users/0/id"),
+            "trojan" | "shadowsocks" => endpoint.get("password"),
             _ => None,
         };
         if matches!(protocol, "vless" | "vmess" | "trojan" | "shadowsocks")
@@ -116,25 +120,13 @@ pub fn validate_profile(profile: &Profile) -> Result<(), String> {
             return Err("vpn_invalid_link".into());
         }
     }
-    let port = if profile.engine == "sing-box" {
-        profile.outbound.get("server_port")
-    } else {
-        profile
-            .outbound
-            .pointer("/settings/vnext/0/port")
-            .or_else(|| profile.outbound.pointer("/settings/servers/0/port"))
-    };
-    if !port
-        .and_then(Value::as_u64)
-        .is_some_and(|p| (1..=65535).contains(&p))
-    {
+    if profile.port() == 0 {
         return Err("vpn_invalid_port".into());
     }
     if profile.name.is_empty()
         || profile.name.len() > 256
         || profile.server().is_empty()
         || profile.server().len() > 253
-        || profile.port() == 0
     {
         return Err("vpn_invalid_profile".into());
     }
@@ -174,10 +166,10 @@ fn xray_stream(q: &HashMap<String, String>) -> Result<Value, String> {
             }
         }
         "ws" => {
-            stream["wsSettings"] = json!({"path":path,"headers":{"Host":host}});
+            stream["wsSettings"] = json!({"path":path,"host":host});
         }
         "grpc" => {
-            stream["grpcSettings"] = json!({"serviceName":get("serviceName", ""),
+            stream["grpcSettings"] = json!({"serviceName":get("serviceName", ""),"authority":get("authority",""),
                 "multiMode":get("mode", "gun") == "multi"});
         }
         "httpupgrade" => {
@@ -228,7 +220,12 @@ fn vmess(raw: &str) -> Result<Profile, String> {
         }
     }
     if query.get("type").map(String::as_str) == Some("grpc") {
-        query.insert("serviceName".into(), string("path"));
+        if let Some(path) = value["path"].as_str() {
+            query.insert("serviceName".into(), path.into());
+        }
+        if let Some(host) = value["host"].as_str() {
+            query.insert("authority".into(), host.into());
+        }
     }
     let aid = string("aid").parse::<u32>().unwrap_or_default();
     let name = value["ps"]
@@ -263,7 +260,10 @@ fn link(raw: &str) -> Result<Profile, String> {
         .ok_or("vpn_invalid_link")?
         .trim_matches(['[', ']'])
         .to_owned();
-    let port = url.port().unwrap_or(443);
+    let port = url.port_or_known_default().unwrap_or(match url.scheme() {
+        "socks" | "socks5" => 1080,
+        _ => 443,
+    });
     let user = unescape(url.username());
     let password = url.password().map(unescape).unwrap_or_default();
     let name = url
@@ -348,38 +348,61 @@ pub fn parse(input: &str) -> Result<Vec<Profile>, String> {
     if !body.starts_with(['{', '[']) && !body.contains("://") {
         body = decode(&body)?;
     }
+    let body = body.trim().trim_start_matches('\u{feff}').trim_start();
     let mut profiles = Vec::new();
     if body.starts_with(['{', '[']) {
-        let root: Value = serde_json::from_str(&body).map_err(|_| "vpn_invalid_json")?;
-        let nodes = root
-            .get("outbounds")
-            .and_then(Value::as_array)
-            .or_else(|| root.as_array())
-            .cloned()
-            .unwrap_or_else(|| vec![root]);
-        for node in nodes {
-            let kind = node
-                .get("type")
-                .or_else(|| node.get("protocol"))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if matches!(
-                kind,
-                "direct" | "freedom" | "block" | "blackhole" | "dns" | "selector" | "urltest"
-            ) {
-                continue;
+        let root: Value = serde_json::from_str(body).map_err(|_| "vpn_invalid_json")?;
+        let documents = root
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(&root));
+        for document in documents {
+            let nodes = document
+                .get("outbounds")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| std::slice::from_ref(document));
+            for node in nodes {
+                let kind = node
+                    .get("type")
+                    .or_else(|| node.get("protocol"))
+                    .and_then(Value::as_str);
+                if matches!(
+                    kind,
+                    Some(
+                        "direct"
+                            | "freedom"
+                            | "block"
+                            | "blackhole"
+                            | "dns"
+                            | "selector"
+                            | "urltest"
+                    )
+                ) {
+                    continue;
+                }
+                let engine = if node.get("protocol").is_some() {
+                    "xray"
+                } else {
+                    "sing-box"
+                };
+                let tag = node["tag"].as_str().filter(|n| !n.is_empty());
+                let name = match tag {
+                    None | Some("proxy") => document["remarks"]
+                        .as_str()
+                        .filter(|n| !n.is_empty())
+                        .or(tag),
+                    _ => tag,
+                };
+                profiles.push(profile(
+                    name.unwrap_or("VPN").to_owned(),
+                    engine,
+                    node.clone(),
+                )?);
+                if profiles.len() > 256 {
+                    return Err("vpn_too_many_profiles".into());
+                }
             }
-            let engine = if node.get("protocol").is_some() {
-                "xray"
-            } else {
-                "sing-box"
-            };
-            let name = node["tag"]
-                .as_str()
-                .filter(|n| !n.is_empty())
-                .unwrap_or("VPN")
-                .to_owned();
-            profiles.push(profile(name, engine, node)?);
         }
     } else {
         for (index, line) in body.lines().enumerate() {
@@ -396,9 +419,6 @@ pub fn parse(input: &str) -> Result<Vec<Profile>, String> {
     }
     if profiles.is_empty() {
         return Err("vpn_no_profiles".into());
-    }
-    if profiles.len() > 256 {
-        return Err("vpn_too_many_profiles".into());
     }
     Ok(profiles)
 }

@@ -1,4 +1,5 @@
 mod config;
+mod core;
 mod import;
 mod storage;
 #[cfg(test)]
@@ -8,29 +9,17 @@ mod types;
 pub use types::VpnStatus;
 
 use serde_json::Value;
-use std::net::TcpListener;
-use std::process::{Child, Stdio};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{atomic::Ordering, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State};
 
+use self::core::Core;
 use crate::{logs, paths, util, AppState};
 use types::*;
 
 pub(crate) static OPERATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-struct Core {
-    child: Child,
-    #[cfg(windows)]
-    _job: std::os::windows::io::OwnedHandle,
-}
-
-impl Drop for Core {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
 
 #[derive(Default)]
 struct Runtime {
@@ -64,7 +53,10 @@ pub fn quick_status() -> VpnStatus {
     VpnStatus {
         installed: installed(),
         running: !runtime.cores.is_empty(),
-        mode: runtime.mode.clone().unwrap_or(Mode::OnlyApps),
+        mode: runtime
+            .mode
+            .clone()
+            .unwrap_or_else(|| VpnSettings::default().mode),
         active_profile: runtime
             .active
             .as_ref()
@@ -124,26 +116,11 @@ fn check_configuration(store: &Store, suffix: &str) -> Result<Vec<std::path::Pat
     let mut files = vec![sing.clone()];
     let result = (|| {
         write_config(&sing, &config::build(&store.settings, profile)?)?;
-        let executable = paths::vpn_dir().join("sing-box.exe");
-        let output = util::hidden_command(&executable.to_string_lossy())
-            .args(["check", "-c"])
-            .arg(&sing)
-            .output()
-            .map_err(|_| "vpn_core_check_failed")?;
-        if !output.status.success() {
-            return Err("vpn_config_invalid".into());
-        }
+        Core::validate("sing-box.exe", &sing)?;
         if profile.engine == "xray" {
             files.push(xray.clone());
             write_config(&xray, &config::xray_config(&store.settings, profile))?;
-            let output = util::hidden_command(&paths::vpn_dir().join("xray.exe").to_string_lossy())
-                .args(["run", "-test", "-config"])
-                .arg(&xray)
-                .output()
-                .map_err(|_| "vpn_core_check_failed")?;
-            if !output.status.success() {
-                return Err("vpn_config_invalid".into());
-            }
+            Core::validate("xray.exe", &xray)?;
         }
         Ok(files.clone())
     })();
@@ -155,59 +132,20 @@ fn check_configuration(store: &Store, suffix: &str) -> Result<Vec<std::path::Pat
     result
 }
 
-fn spawn_core(name: &str, path: &std::path::Path) -> Result<Core, String> {
-    let executable = paths::vpn_dir().join(name);
-    let flag = if name == "xray.exe" { "-config" } else { "-c" };
-    let mut child = util::hidden_command(&executable.to_string_lossy())
-        .args(["run", flag])
-        .arg(path)
-        .current_dir(paths::vpn_dir())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "vpn_start_failed")?;
-    #[cfg(windows)]
-    let job = match attach_job(&child) {
-        Ok(job) => job,
-        Err(error) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
+// Both local inbounds support SOCKS5 with no authentication. A responding
+// listener is ready to serve clients even when a public connectivity test is blocked.
+fn proxy_ready(port: u16) -> bool {
+    let timeout = Duration::from_millis(150);
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, timeout) else {
+        return false;
     };
-    #[cfg(not(windows))]
-    let _ = &mut child;
-    Ok(Core {
-        child,
-        #[cfg(windows)]
-        _job: job,
-    })
-}
-
-#[cfg(windows)]
-fn attach_job(child: &Child) -> Result<std::os::windows::io::OwnedHandle, String> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::System::JobObjects::*;
-    let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-    if raw.is_null() {
-        return Err("vpn_job_failed".into());
-    }
-    let job = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    let configured = unsafe {
-        SetInformationJobObject(
-            raw,
-            JobObjectExtendedLimitInformation,
-            (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            std::mem::size_of_val(&info) as u32,
-        )
-    };
-    if configured == 0 || unsafe { AssignProcessToJobObject(raw, child.as_raw_handle()) } == 0 {
-        return Err("vpn_job_failed".into());
-    }
-    Ok(job)
+    let mut reply = [0; 2];
+    stream.set_read_timeout(Some(timeout)).is_ok()
+        && stream.set_write_timeout(Some(timeout)).is_ok()
+        && stream.write_all(&[5, 1, 0]).is_ok()
+        && stream.read_exact(&mut reply).is_ok()
+        && reply == [5, 0]
 }
 
 fn start(state: &AppState, store: &Store) -> Result<(), String> {
@@ -232,68 +170,59 @@ fn start(state: &AppState, store: &Store) -> Result<(), String> {
             .iter()
             .map(|p| TcpListener::bind(("127.0.0.1", *p)))
             .collect();
-        let reservations = reservations.map_err(|_| "vpn_port_in_use")?;
-        drop(reservations);
+        let reservations = reservations.map_err(|error| {
+            logs::error(
+                "vpn",
+                &format!("Could not reserve local proxy ports {ports:?}: {error}"),
+            );
+            "vpn_port_in_use"
+        })?;
         crate::warp::disconnect_for_vpn(state)?;
         crate::zapret::service::remove_for_vpn(state)?;
         crate::refresh_status_cache(true);
+        drop(reservations);
         let mut cores = Vec::new();
         if profile.engine == "xray" {
-            cores.push(spawn_core("xray.exe", &runtime_file("xray"))?);
+            cores.push(Core::spawn(
+                "xray.exe",
+                &["run", "-config"],
+                &runtime_file("xray"),
+            )?);
         }
-        cores.push(spawn_core("sing-box.exe", &runtime_file("sing-box"))?);
+        cores.push(Core::spawn(
+            "sing-box.exe",
+            &["run", "-c"],
+            &runtime_file("sing-box"),
+        )?);
         tunnel_spawned = store.settings.mode != Mode::Proxy;
-        // A listening proxy and live children confirm that startup completed.
-        let deadline = std::time::Instant::now() + Duration::from_secs(8);
-        loop {
+        // First-time driver installation can take longer than opening a loopback port.
+        let deadline =
+            std::time::Instant::now() + Duration::from_secs(if tunnel_spawned { 25 } else { 8 });
+        let interface_index = loop {
             for core in &mut cores {
-                if core
-                    .child
-                    .try_wait()
-                    .map_err(|_| "vpn_start_failed")?
-                    .is_some()
-                {
-                    return Err("vpn_core_exited".into());
-                }
+                core.ensure_running()?;
             }
-            let ready = ports.iter().all(|p| {
-                std::net::TcpStream::connect_timeout(
-                    &std::net::SocketAddr::from(([127, 0, 0, 1], *p)),
-                    Duration::from_millis(100),
-                )
-                .is_ok()
-            });
+            let ready = ports.iter().all(|port| proxy_ready(*port));
             if ready {
-                break;
-            }
-            if std::time::Instant::now() >= deadline {
-                return Err("vpn_start_timeout".into());
-            }
-            std::thread::sleep(Duration::from_millis(150));
-        }
-        let interface_index = if store.settings.mode == Mode::Proxy {
-            None
-        } else {
-            let deadline = std::time::Instant::now() + Duration::from_secs(8);
-            loop {
+                if !tunnel_spawned {
+                    break None;
+                }
                 if let Some(index) = tunnel_interface()? {
                     break Some(index);
                 }
-                if std::time::Instant::now() >= deadline {
-                    return Err("vpn_tunnel_missing".into());
-                }
-                std::thread::sleep(Duration::from_millis(300));
             }
+            if std::time::Instant::now() >= deadline {
+                return Err(if ready {
+                    "vpn_tunnel_missing"
+                } else {
+                    "vpn_start_timeout"
+                }
+                .into());
+            }
+            std::thread::sleep(Duration::from_millis(150));
         };
         for core in &mut cores {
-            if core
-                .child
-                .try_wait()
-                .map_err(|_| "vpn_start_failed")?
-                .is_some()
-            {
-                return Err("vpn_core_exited".into());
-            }
+            core.ensure_running()?;
         }
         let mut runtime = util::lock_mutex(runtime());
         runtime.cores = cores;
@@ -342,23 +271,47 @@ pub fn shutdown() -> Result<(), String> {
 }
 
 #[cfg(windows)]
+fn interface_index(alias: &str) -> Result<Option<u32>, String> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, ERROR_NOT_FOUND, NO_ERROR,
+    };
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        ConvertInterfaceAliasToLuid, ConvertInterfaceLuidToIndex,
+    };
+
+    let alias: Vec<u16> = alias.encode_utf16().chain(Some(0)).collect();
+    let mut luid = unsafe { std::mem::zeroed() };
+    let status = unsafe { ConvertInterfaceAliasToLuid(alias.as_ptr(), &mut luid) };
+    match status {
+        // The alias does not exist yet during adapter creation.
+        ERROR_INVALID_PARAMETER | ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND => return Ok(None),
+        NO_ERROR => {}
+        _ => {
+            logs::error(
+                "vpn",
+                &format!("Could not look up adapter alias (Windows {status})"),
+            );
+            return Err("vpn_tunnel_query_failed".into());
+        }
+    }
+    let mut index = 0;
+    let status = unsafe { ConvertInterfaceLuidToIndex(&luid, &mut index) };
+    if status == NO_ERROR {
+        Ok(Some(index))
+    } else if status == ERROR_NOT_FOUND || status == ERROR_FILE_NOT_FOUND {
+        Ok(None)
+    } else {
+        logs::error(
+            "vpn",
+            &format!("Could not look up adapter index (Windows {status})"),
+        );
+        Err("vpn_tunnel_query_failed".into())
+    }
+}
+
+#[cfg(windows)]
 fn tunnel_interface() -> Result<Option<u32>, String> {
-    let script = format!("$ErrorActionPreference='Stop'; $a=Get-NetAdapter -Name '{}' -IncludeHidden -ErrorAction SilentlyContinue; if ($a) {{ [Console]::Write($a.ifIndex) }}",config::TUN_NAME);
-    let (ok, out) = util::run_capture_timeout(
-        "powershell",
-        &["-NoProfile", "-NonInteractive", "-Command", &script],
-        Duration::from_secs(6),
-    );
-    if !ok {
-        return Err("vpn_tunnel_query_failed".into());
-    }
-    if out.trim().is_empty() {
-        return Ok(None);
-    }
-    out.trim()
-        .parse()
-        .map(Some)
-        .map_err(|_| "vpn_tunnel_query_failed".into())
+    interface_index(config::TUN_NAME)
 }
 
 #[cfg(not(windows))]
@@ -368,10 +321,14 @@ fn tunnel_interface() -> Result<Option<u32>, String> {
 
 #[cfg(windows)]
 fn cleanup_tunnel_routes(index: Option<u32>) -> Result<(), String> {
-    let index_condition = index
-        .map(|index| format!(" -and $_.InterfaceIndex -eq {index}"))
-        .unwrap_or_default();
-    let script = format!("$ErrorActionPreference='Stop'; Get-NetRoute -ErrorAction SilentlyContinue | Where-Object {{ $_.InterfaceAlias -eq '{}'{index_condition} }} | Remove-NetRoute -Confirm:$false -ErrorAction Stop",config::TUN_NAME);
+    // Wintun normally removes its routes along with the adapter.
+    let Some(current) = tunnel_interface()? else {
+        return Ok(());
+    };
+    if index.is_some_and(|expected| expected != current) {
+        return Ok(());
+    }
+    let script = format!("$ErrorActionPreference='Stop'; Get-NetRoute -InterfaceIndex {current} -ErrorAction SilentlyContinue | Where-Object {{ $_.InterfaceAlias -eq '{}' }} | Remove-NetRoute -Confirm:$false -ErrorAction Stop",config::TUN_NAME);
     let (ok, _) = util::run_capture_timeout(
         "powershell",
         &["-NoProfile", "-NonInteractive", "-Command", &script],
@@ -731,19 +688,25 @@ pub async fn vpn_test_connection() -> Result<u64, String> {
         .map_err(|_| "vpn_test_failed")?;
     let client = reqwest::Client::builder()
         .proxy(proxy)
-        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(7))
         .build()
         .map_err(|_| "vpn_test_failed")?;
-    let at = std::time::Instant::now();
-    let response = client
-        .get("https://cp.cloudflare.com/generate_204")
-        .send()
-        .await
-        .map_err(|_| "vpn_test_failed")?;
-    if response.status().as_u16() != 204 {
-        return Err("vpn_test_failed".into());
+    for endpoint in [
+        "https://cp.cloudflare.com/generate_204",
+        "https://www.gstatic.com/generate_204",
+    ] {
+        let at = std::time::Instant::now();
+        if client
+            .get(endpoint)
+            .send()
+            .await
+            .is_ok_and(|response| response.status() == reqwest::StatusCode::NO_CONTENT)
+        {
+            return Ok(at.elapsed().as_millis() as u64);
+        }
     }
-    Ok(at.elapsed().as_millis() as u64)
+    Err("vpn_test_failed".into())
 }
 
 #[tauri::command]
@@ -792,24 +755,16 @@ pub fn start_monitor() {
             let Ok(_operation) = OPERATION.try_lock() else {
                 continue;
             };
-            let exited = {
+            let core_error = {
                 let mut runtime = util::lock_mutex(runtime());
                 runtime
                     .cores
                     .iter_mut()
-                    .any(|core| !matches!(core.child.try_wait(), Ok(None)))
+                    .find_map(|core| core.ensure_running().err())
             };
-            if exited {
+            if let Some(error) = core_error {
                 let cleanup = shutdown();
-                util::lock_mutex(runtime()).error = Some(
-                    if cleanup.is_ok() {
-                        "vpn_core_exited"
-                    } else {
-                        "vpn_cleanup_failed"
-                    }
-                    .into(),
-                );
-                logs::error("vpn", "VPN core exited, managed tunnel stopped");
+                util::lock_mutex(runtime()).error = Some(cleanup.err().unwrap_or(error));
             } else if quick_status().running
                 && (crate::warp::quick_status().connected || crate::warp::zapret_running())
             {
@@ -859,4 +814,51 @@ pub async fn recover() {
         util::lock_mutex(runtime()).error = Some("vpn_cleanup_failed".into());
         logs::warn("vpn", "Recovery of the previous VPN session failed");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn readiness_requires_a_socks_handshake() {
+    for (reply, expected) in [([5, 0], true), ([5, 0xff], false), (*b"HT", false)] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut greeting = [0; 3];
+            stream.read_exact(&mut greeting).unwrap();
+            assert_eq!(greeting, [5, 1, 0]);
+            stream.write_all(&reply).unwrap();
+        });
+        assert_eq!(proxy_ready(port), expected);
+        peer.join().unwrap();
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn windows_resolves_loopback_alias_and_absent_alias() {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        ConvertInterfaceIndexToLuid, ConvertInterfaceLuidToAlias, GetBestInterface,
+    };
+    let mut index = 0;
+    assert_eq!(
+        unsafe { GetBestInterface(u32::from_ne_bytes([127, 0, 0, 1]), &mut index) },
+        0
+    );
+    let mut luid = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { ConvertInterfaceIndexToLuid(index, &mut luid) }, 0);
+    let mut alias = [0u16; 257];
+    assert_eq!(
+        unsafe { ConvertInterfaceLuidToAlias(&luid, alias.as_mut_ptr(), alias.len()) },
+        0
+    );
+    let length = alias.iter().position(|&c| c == 0).unwrap();
+    assert_eq!(
+        interface_index(&String::from_utf16(&alias[..length]).unwrap()).unwrap(),
+        Some(index)
+    );
+    assert_eq!(
+        interface_index("EasyZapret-Test-Absent-42d2837e").unwrap(),
+        None
+    );
 }

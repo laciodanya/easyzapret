@@ -9,8 +9,8 @@ type Handler = (args: Record<string, unknown>) => unknown;
 import type { VpnDetails } from "../lib/vpn";
 
 const vpn: VpnDetails = {
-  status: { installed: false, running: false, mode: "only_apps", activeProfile: null, error: null },
-  settings: { mode: "only_apps", apps: [], bypassLan: true, dnsThroughVpn: false, dnsServer: "1.1.1.1",
+  status: { installed: false, running: false, mode: "all", activeProfile: null, error: null },
+  settings: { mode: "all", apps: [], bypassLan: true, dnsThroughVpn: false, dnsServer: "1.1.1.1",
     mtu: 1500, stack: "mixed", ipv6: true, localPort: 2080, sniff: true, rules: [], autoConnect: false },
   selectedProfile: null, profiles: [], subscriptions: [],
 };
@@ -253,7 +253,13 @@ const handlers: Record<string, Handler> = {
     if (vpn.selectedProfile === id) vpn.selectedProfile = vpn.profiles[0]?.id ?? null;
     return structuredClone(vpn);
   },
-  vpn_connect: () => {
+  vpn_connect: async () => {
+    vpn.status.error = null;
+    await new Promise((resolve) => window.setTimeout(resolve, 500));
+    if (new URLSearchParams(window.location.search).has("vpn-connect-error")) {
+      vpn.status.error = "vpn_port_in_use";
+      throw new Error(vpn.status.error);
+    }
     if (!vpn.status.installed) throw new Error("vpn_not_installed");
     if (!vpn.selectedProfile) throw new Error("vpn_select_profile");
     if (["only_apps", "bypass_apps"].includes(vpn.settings.mode) && vpn.settings.apps.length === 0) throw new Error("vpn_select_apps");

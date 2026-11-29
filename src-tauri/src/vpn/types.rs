@@ -30,7 +30,7 @@ pub struct VpnSettings {
 impl Default for VpnSettings {
     fn default() -> Self {
         Self {
-            mode: Mode::OnlyApps,
+            mode: Mode::All,
             apps: Vec::new(),
             bypass_lan: true,
             dns_through_vpn: false,
@@ -93,15 +93,22 @@ pub struct ProfileInfo {
 }
 
 impl Profile {
+    pub fn xray_endpoint(&self) -> &Value {
+        let settings = &self.outbound["settings"];
+        if settings.get("address").is_some() {
+            return settings;
+        }
+        settings
+            .pointer("/vnext/0")
+            .or_else(|| settings.pointer("/servers/0"))
+            .unwrap_or(&Value::Null)
+    }
+
     pub fn server(&self) -> &str {
         if self.engine == "sing-box" {
             self.outbound["server"].as_str().unwrap_or_default()
         } else {
-            self.outbound
-                .pointer("/settings/vnext/0/address")
-                .or_else(|| self.outbound.pointer("/settings/servers/0/address"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
+            self.xray_endpoint()["address"].as_str().unwrap_or_default()
         }
     }
 
@@ -109,12 +116,12 @@ impl Profile {
         let value = if self.engine == "sing-box" {
             &self.outbound["server_port"]
         } else {
-            self.outbound
-                .pointer("/settings/vnext/0/port")
-                .or_else(|| self.outbound.pointer("/settings/servers/0/port"))
-                .unwrap_or(&Value::Null)
+            &self.xray_endpoint()["port"]
         };
-        value.as_u64().unwrap_or_default() as u16
+        value
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+            .unwrap_or_default()
     }
 
     pub fn info(&self) -> ProfileInfo {

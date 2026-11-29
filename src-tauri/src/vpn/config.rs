@@ -83,8 +83,16 @@ fn dns_server(raw: &str, through_vpn: bool) -> Result<Value, String> {
         }
     };
     server["tag"] = json!("dns-selected");
-    server["detour"] = json!(if through_vpn { "proxy" } else { "direct" });
-    server["domain_resolver"] = json!("dns-bootstrap");
+    // Typed DNS transports dial directly by default. sing-box 1.12 rejects
+    // a detour to an empty direct outbound when starting the DNS service.
+    if through_vpn {
+        server["detour"] = json!("proxy");
+    } else if server["server"]
+        .as_str()
+        .is_some_and(|host| host.parse::<IpAddr>().is_err())
+    {
+        server["domain_resolver"] = json!("dns-bootstrap");
+    }
     Ok(server)
 }
 
@@ -177,7 +185,7 @@ pub fn build(settings: &VpnSettings, profile: &Profile) -> Result<Value, String>
         rules.push(value);
     }
     Ok(json!({"log":{"disabled":true},
-        "dns":{"servers":[{"type":"udp","tag":"dns-bootstrap","server":"1.1.1.1","detour":"direct"},
+        "dns":{"servers":[{"type":"udp","tag":"dns-bootstrap","server":"1.1.1.1"},
             dns_server(&settings.dns_server,settings.dns_through_vpn)?],"final":"dns-selected",
             "strategy":if settings.ipv6 {"prefer_ipv4"} else {"ipv4_only"}},
         "inbounds":inbounds,"outbounds":[proxy,{"type":"direct","tag":"direct"}],

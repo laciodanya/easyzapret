@@ -3,7 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "./api";
 import i18n, { systemLanguage } from "../i18n";
 import { toast } from "./toast";
-import { getStatus } from "./status";
+import { getStatus, waitForStatus } from "./status";
 import { createSerialQueue } from "./serialQueue";
 import { vpnErrorText, type VpnInstallProgress } from "./vpn";
 import type {
@@ -62,6 +62,11 @@ interface AppStore {
   serviceHealth: Record<string, ServiceHealth>;
   serviceCheckedAt: Date | null;
   serviceChecking: boolean;
+  vpnAction: "connecting" | "disconnecting" | null;
+  vpnConnectionError: string | null;
+  setVpnConnection: (connect: boolean) => Promise<void>;
+  openVpnLog: () => void;
+  initialLogTab: "app" | "vpn";
   vpnInstalling: boolean;
   vpnInstallProgress: VpnInstallProgress | null;
   vpnInstallError: string | null;
@@ -174,6 +179,29 @@ export const useStore = create<AppStore>((set, get) => ({
   serviceHealth: {},
   serviceCheckedAt: null,
   serviceChecking: false,
+  vpnAction: null,
+  vpnConnectionError: null,
+  initialLogTab: "app",
+  openVpnLog: () => set({ page: "logs", initialLogTab: "vpn" }),
+  setVpnConnection: async (connect) => {
+    if (get().vpnAction || get().vpnInstalling) return;
+    set({ vpnAction: connect ? "connecting" : "disconnecting", vpnConnectionError: null });
+    try {
+      if (connect) await api.vpnConnect();
+      else await api.vpnDisconnect();
+      const confirmed = await waitForStatus(
+        (status) => status.vpn.running === connect || !!status.vpn.error,
+        (status) => set({ status }),
+        5000,
+      );
+      if (!confirmed) set({ vpnConnectionError: "vpn_status_unavailable" });
+    } catch (error) {
+      set({ vpnConnectionError: error instanceof Error ? error.message : String(error) });
+      await get().refreshStatus();
+    } finally {
+      set({ vpnAction: null });
+    }
+  },
   vpnInstalling: false,
   vpnInstallProgress: null,
   vpnInstallError: null,
@@ -199,7 +227,7 @@ export const useStore = create<AppStore>((set, get) => ({
     }
   },
 
-  setPage: (page) => set({ page }),
+  setPage: (page) => set({ page, initialLogTab: "app" }),
   setZapretTab: (zapretTab) => set({ zapretTab, page: "zapret" }),
 
   init: async () => {

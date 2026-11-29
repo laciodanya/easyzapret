@@ -1,3 +1,5 @@
+mod traffic;
+
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::json;
@@ -44,6 +46,41 @@ fn imports_base64_subscription_vmess_and_sip002_credentials() {
 }
 
 #[test]
+fn imports_xray_config_subscriptions_and_flat_endpoints() {
+    let settings = json!({"address":"vpn.example.com","port":443,
+        "id":"d342d11e-d424-4583-b36e-524ab1f0afa4","encryption":"none"});
+    let vpn = json!({"tag":"proxy","protocol":"vless","settings":settings});
+    let documents = json!([
+        {"remarks":"🇳🇱 Amsterdam","outbounds":[vpn,{"tag":"direct","protocol":"freedom"}]},
+        {"tag":"Private","protocol":"trojan","settings":{"address":"second.example.com","port":8443,"password":"test"}}
+    ]);
+    let nodes = import::parse(&STANDARD.encode(format!("\u{feff}\n{documents}"))).unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[0].name, "🇳🇱 Amsterdam");
+    assert_eq!(nodes[0].server(), "vpn.example.com");
+    assert_eq!(nodes[0].port(), 443);
+    assert_eq!(nodes[0].outbound["settings"], settings);
+    assert_eq!(nodes[1].name, "Private");
+    assert_eq!(nodes[1].port(), 8443);
+}
+
+#[test]
+fn proxy_default_ports_and_grpc_authority_survive_import() {
+    let nodes =
+        import::parse("http://proxy.example:80\nsocks5://proxy.example\nhttps://proxy.example")
+            .unwrap();
+    assert_eq!(
+        nodes.iter().map(Profile::port).collect::<Vec<_>>(),
+        [80, 1080, 443]
+    );
+    let nodes = import::parse("vless://d342d11e-d424-4583-b36e-524ab1f0afa4@vpn.example:443?type=grpc&serviceName=test&authority=front.example").unwrap();
+    assert_eq!(
+        nodes[0].outbound["streamSettings"]["grpcSettings"]["authority"],
+        "front.example"
+    );
+}
+
+#[test]
 fn malformed_subscription_is_atomic_and_errors_do_not_contain_keys() {
     let error = import::parse(&format!("{VLESS}\nvless://SUPER_SECRET_TOKEN")).unwrap_err();
     assert!(!error.contains("SUPER_SECRET_TOKEN"));
@@ -70,6 +107,7 @@ fn imports_ipv6_hysteria_and_rejects_external_resources() {
 fn only_selected_apps_gate_precedes_custom_proxy_rules() {
     let profile = import::parse(VLESS).unwrap().remove(0);
     let settings = VpnSettings {
+        mode: Mode::OnlyApps,
         apps: vec!["Discord.exe".into(), r"C:\Apps\Browser.exe".into()],
         rules: vec![RouteRule {
             kind: "domain_suffix".into(),
@@ -90,14 +128,42 @@ fn only_selected_apps_gate_precedes_custom_proxy_rules() {
     assert_eq!(rules[gate]["mode"], "or");
     assert_eq!(rules[gate]["outbound"], "direct");
     assert_eq!(config["inbounds"][1]["strict_route"], false);
-    assert_eq!(config["dns"]["servers"][1]["detour"], "direct");
+}
+
+#[test]
+fn direct_dns_uses_the_native_dialer_and_proxy_dns_uses_the_tunnel() {
+    let profile = import::parse(VLESS).unwrap().remove(0);
+    for through_vpn in [false, true] {
+        let settings = VpnSettings {
+            mode: Mode::Proxy,
+            dns_server: "https://resolver.example/dns-query".into(),
+            dns_through_vpn: through_vpn,
+            ..Default::default()
+        };
+        let config = config::build(&settings, &profile).unwrap();
+        let servers = &config["dns"]["servers"];
+        assert!(servers[0].get("detour").is_none());
+        if through_vpn {
+            assert_eq!(servers[1]["detour"], "proxy");
+        } else {
+            assert!(servers[1].get("detour").is_none());
+            assert_eq!(servers[1]["domain_resolver"], "dns-bootstrap");
+        }
+    }
 }
 
 #[test]
 fn bypass_mode_and_empty_selection_are_explicit() {
     let profile = import::parse(VLESS).unwrap().remove(0);
     assert_eq!(
-        config::build(&VpnSettings::default(), &profile).unwrap_err(),
+        config::build(
+            &VpnSettings {
+                mode: Mode::OnlyApps,
+                ..Default::default()
+            },
+            &profile
+        )
+        .unwrap_err(),
         "vpn_select_apps"
     );
     let settings = VpnSettings {

@@ -24,3 +24,5 @@ The Windows release installer bundles the pinned, unmodified upstream archives f
 EasyZapret does not modify WinDivert and does not store it in this repository.
 
 Use EasyZapret and any downloaded components at your own risk and in accordance with the laws of your country.
+
+The server picker uses bundled country flags from [country-flag-icons](https://github.com/catamphetamine/country-flag-icons). [MIT license](public/country-flag-icons.LICENSE.txt).

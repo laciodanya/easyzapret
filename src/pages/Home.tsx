@@ -8,6 +8,7 @@ import { waitForStatus } from "../lib/status";
 import type { ServiceHealth } from "../lib/types";
 import type { VpnDetails } from "../lib/vpn";
 import { Icon, type IconName } from "../components/icons";
+import { VpnConnectionError } from "../components/VpnConnectionError";
 import { PowerButton } from "../components/PowerButton";
 import { StrategyPickerModal } from "../components/StrategyPickerModal";
 import { VpnServerButton, VpnServerPicker } from "../components/VpnServerPicker";
@@ -66,6 +67,9 @@ export function HomePage() {
     status,
     appInfo,
     vpnInstalling,
+    vpnAction,
+    vpnConnectionError,
+    setVpnConnection,
     refreshStatus,
     settings,
     components,
@@ -80,7 +84,6 @@ export function HomePage() {
   const [zapretAction, setZapretAction] = useState<ToggleAction>(null);
   const [tgAction, setTgAction] = useState<ToggleAction>(null);
   const [warpAction, setWarpAction] = useState<ToggleAction>(null);
-  const [vpnAction, setVpnAction] = useState<ToggleAction>(null);
   const [vpnDetails, setVpnDetails] = useState<VpnDetails | null>(null);
   const [vpnPickerOpen, setVpnPickerOpen] = useState(false);
   const [vpnPicking, setVpnPicking] = useState(false);
@@ -94,6 +97,8 @@ export function HomePage() {
   const vpnOn = !!vpn?.running;
   const vpnInstalled = vpn?.installed ?? vpnDetails?.status.installed ?? false;
   const selectedServer = vpnDetails?.profiles.find((server) => server.id === vpnDetails.selectedProfile);
+  const needsApps = !!vpnDetails && ["only_apps", "bypass_apps"].includes(vpnDetails.settings.mode) && !vpnDetails.settings.apps.length;
+  const vpnError = vpnConnectionError ?? vpn?.error;
   const vpnSwitching = vpnAction !== null || vpnPicking;
   const zapretOn = !!(zapret?.running || zapret?.serviceState === "RUNNING");
   const viaService = !!zapret?.serviceInstalled;
@@ -140,21 +145,11 @@ export function HomePage() {
       setPage("vpn");
       return;
     }
-    const vpnSettings = vpnDetails?.settings;
-    if (value && vpnSettings && ["only_apps", "bypass_apps"].includes(vpnSettings.mode) && !vpnSettings.apps.length) {
+    if (value && needsApps) {
       setPage("vpn");
       return;
     }
-    setVpnAction(value ? "starting" : "stopping");
-    try {
-      if (value) await api.vpnConnect();
-      else await api.vpnDisconnect();
-    } catch (error) {
-      setError(errText(t, error));
-    } finally {
-      await refreshStatus();
-      setVpnAction(null);
-    }
+    await setVpnConnection(value);
   }
 
   // Re-check reachability shortly after Zapret comes up, unless a recent result exists.
@@ -295,7 +290,7 @@ export function HomePage() {
         </div>
         <div className="flex min-w-0 flex-col items-center gap-4">
           <PowerButton
-            on={vpnAction ? vpnAction === "starting" : vpnOn}
+            on={vpnOn}
             busy={vpnSwitching || vpnInstalling}
             disabled={appInfo?.isWindows === false || zapretAction !== null || warpAction !== null}
             label="VPN"
@@ -303,13 +298,16 @@ export function HomePage() {
           />
           <div className="min-h-12">
             <h2 className="text-2xl font-semibold leading-tight">VPN</h2>
-            <p className="mt-1 text-xs text-muted">
-              {t(vpnOn ? "vpn.connected" : vpnInstalling ? "vpn.installing" : !vpnInstalled ? "vpn.installTitle" : "vpn.disconnected")}
+            <p role="status" className="mt-1 text-xs text-muted">
+              {t(vpnAction ? `vpn.${vpnAction}` : vpnPicking ? "vpn.switchingServer" : vpnOn ? "vpn.connected"
+                : vpnInstalling ? "vpn.installing" : !vpnInstalled ? "vpn.installTitle" : !selectedServer ? "vpn.needsProfile"
+                : needsApps ? "vpn.chooseRouting" : vpnError ? "vpn.connectionError" : "vpn.disconnected")}
             </p>
           </div>
           <VpnServerButton name={selectedServer?.name}
             disabled={vpnSwitching || vpnInstalling || appInfo?.isWindows === false} onClick={pickVpnServer} />
         </div>
+        {!vpnAction && vpnError && <div className="col-span-2"><VpnConnectionError error={vpnError} /></div>}
         {error && <p role="alert" className="col-span-2 -mt-2 text-sm text-fail">{error}</p>}
         {!vpnOn && (viaService || zapretOn || warp?.connected) && (
           <p className="col-span-2 -mt-2 text-xs text-muted">{t("vpn.switchToVpn")}</p>

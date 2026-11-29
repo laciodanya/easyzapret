@@ -323,6 +323,11 @@ pub fn disconnect_for_vpn(state: &AppState) -> Result<(), String> {
         state.warp_active.store(false, Ordering::SeqCst);
         return Ok(());
     };
+    // A stopped daemon cannot own a tunnel, regardless of the CLI error language.
+    if crate::zapret::service::query_service_state("CloudflareWARP").as_deref() == Some("STOPPED") {
+        state.warp_active.store(false, Ordering::SeqCst);
+        return Ok(());
+    }
     let (_, status) = run(&cli, &["status"], &["status"]);
     if !confirmed_disconnected(&status) {
         let (_, disconnect) = run(&cli, &["disconnect"], &["disconnect"]);
@@ -333,9 +338,8 @@ pub fn disconnect_for_vpn(state: &AppState) -> Result<(), String> {
                 break;
             }
             // The CLI cannot talk to a stopped Windows daemon.
-            if status.to_ascii_lowercase().contains("daemon")
-                && crate::zapret::service::query_service_state("CloudflareWARP").as_deref()
-                    == Some("STOPPED")
+            if crate::zapret::service::query_service_state("CloudflareWARP").as_deref()
+                == Some("STOPPED")
             {
                 break;
             }

@@ -131,28 +131,68 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 );
                 let state = app.state::<AppState>();
                 crate::warp::disconnect_quiet();
-                crate::zapret::process::stop(&state);
+                if let Err(error) = crate::zapret::process::stop(&state) {
+                    crate::logs::error("app", &format!("quit: zapret did not stop — {error}"));
+                }
                 crate::tg_proxy::kill_all();
                 app.exit(0);
             }
             "toggle_zapret" => {
                 crate::logs::append("app", "tray: toggle Zapret");
                 let state = app.state::<AppState>();
-                let service_state = crate::zapret::service::query_service_state("zapret");
-                if service_state.as_deref() == Some("RUNNING") {
-                    let _ = crate::zapret::service::stop_installed_service(&state);
-                } else if crate::zapret::process::winws_running() {
-                    crate::zapret::process::stop(&state);
-                } else if service_state.is_some() {
-                    let _ = crate::zapret::service::start_installed_service();
+                let engine = crate::zapret::engine::active();
+                let observed = crate::zapret::process::observe(
+                    &state,
+                    crate::zapret::service::query_service_state("zapret").as_deref(),
+                );
+                if observed.running {
+                    if let Err(error) = crate::zapret::process::stop_engine(&state, engine) {
+                        crate::logs::error("app", &format!("tray: zapret did not stop — {error}"));
+                    }
                 } else {
-                    let strategy = crate::settings::load().selected_strategy.or_else(|| {
-                        crate::zapret::strategy::list_strategies()
-                            .ok()
-                            .and_then(|v| v.first().cloned())
-                    });
-                    if let Some(bat) = strategy {
-                        let _ = crate::zapret::process::start_strategy(&state, &bat);
+                    let _guard = crate::zapret::process::lock_lifecycle();
+                    if let Err(error) = crate::zapret::process::reject_user_start(&state) {
+                        crate::logs::error("app", &format!("tray: zapret start refused — {error}"));
+                    } else if crate::zapret::service::service_image_matches(engine).unwrap_or(false)
+                    {
+                        match crate::zapret::service::start_installed_service_for(engine) {
+                            Ok(pid) => {
+                                let strategy = crate::zapret::service::service_strategy()
+                                    .map(|name| format!("{name}.bat"))
+                                    .unwrap_or_else(|| "general.bat".into());
+                                crate::zapret::process::remember_service_launch(
+                                    &state, engine, &strategy, pid,
+                                );
+                            }
+                            Err(error) => {
+                                crate::logs::error(
+                                    "app",
+                                    &format!("tray: service did not start — {error}"),
+                                );
+                            }
+                        }
+                    } else if crate::zapret::service::query_service_state("zapret").is_some() {
+                        crate::logs::error(
+                            "app",
+                            "tray: zapret service ImagePath does not point at the active engine",
+                        );
+                    } else {
+                        let strategy =
+                            crate::zapret::engine::selected_strategy(engine).or_else(|| {
+                                crate::zapret::strategy::list_strategies_for(engine)
+                                    .ok()
+                                    .and_then(|v| v.first().cloned())
+                            });
+                        if let Some(bat) = strategy {
+                            if let Err(error) =
+                                crate::zapret::process::start_strategy_locked(&state, engine, &bat)
+                            {
+                                crate::logs::error(
+                                    "app",
+                                    &format!("tray: zapret did not start — {error}"),
+                                );
+                            }
+                        }
                     }
                 }
                 update_tray_now(app);
@@ -203,8 +243,11 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 
 /// Refreshes tray icon color, tooltip and toggle labels from current state.
 pub fn update_tray_now(app: &AppHandle) {
-    let zapret_on = crate::zapret::process::winws_running()
-        || crate::zapret::service::query_service_state("zapret").as_deref() == Some("RUNNING");
+    let zapret_on = crate::zapret::process::observe(
+        &app.state::<AppState>(),
+        crate::zapret::service::query_service_state("zapret").as_deref(),
+    )
+    .running;
     let tg_on = crate::tg_proxy::proxy_running();
     let warp_on = crate::warp::quick_status().connected;
 

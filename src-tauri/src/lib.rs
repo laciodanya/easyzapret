@@ -18,7 +18,6 @@ mod util;
 mod warp;
 mod zapret;
 
-use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -27,12 +26,12 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 pub struct AppState {
-    /// winws.exe child started by us in this session
-    pub zapret_child: Mutex<Option<Child>>,
-    /// strategy bat used for the manual start
-    pub current_strategy: Mutex<Option<String>>,
+    /// Confirmed launch: engine, strategy, pid and the child handle.
+    pub launch: Mutex<Option<zapret::process::ManagedLaunch>>,
     pub tests_cancel: Arc<AtomicBool>,
     pub tests_running: AtomicBool,
+    /// Set while component files are being swapped. User start must wait.
+    pub files_busy: AtomicBool,
     pub autopilot_busy: AtomicBool,
     pub tray: Mutex<Option<tray::TrayHandles>>,
     /// Whether the user wants WARP connected. Used to auto-disconnect WARP when
@@ -43,10 +42,10 @@ pub struct AppState {
 impl Default for AppState {
     fn default() -> Self {
         Self {
-            zapret_child: Mutex::new(None),
-            current_strategy: Mutex::new(None),
+            launch: Mutex::new(None),
             tests_cancel: Arc::new(AtomicBool::new(false)),
             tests_running: AtomicBool::new(false),
+            files_busy: AtomicBool::new(false),
             autopilot_busy: AtomicBool::new(false),
             tray: Mutex::new(None),
             warp_active: AtomicBool::new(false),
@@ -112,7 +111,7 @@ fn refresh_status_cache(force: bool) {
             }
         }
     }
-    cache.winws_running = zapret::process::winws_running();
+    cache.winws_running = !zapret::process::our_processes(zapret::engine::active()).is_empty();
     cache.tg_running = tg_proxy::proxy_running();
     cache.zapret_service = zapret::service::query_service_state("zapret");
     cache.zapret_service_strategy = if cache.zapret_service.is_some() {
@@ -146,35 +145,15 @@ fn maybe_refresh_tray(app: &AppHandle, state: &AppState) {
 /// Single polling endpoint for the frontend.
 #[tauri::command]
 fn get_status(app: AppHandle, state: State<'_, AppState>) -> FullStatus {
-    if let Ok(mut guard) = state.zapret_child.try_lock() {
-        if let Some(child) = guard.as_mut() {
-            if let Ok(Some(_)) = child.try_wait() {
-                *guard = None;
-                if let Ok(mut cur) = state.current_strategy.try_lock() {
-                    *cur = None;
-                }
-                refresh_status_cache(true);
-            }
-        }
-    }
-
+    zapret::process::reconcile_launch(&state);
     refresh_status_cache(false);
     let cache = util::lock_mutex(&STATUS_CACHE);
 
     warp::enforce_dependency(&state);
 
-    let zapret = zapret::service::ZapretStatus {
-        running: cache.winws_running,
-        current_strategy: util::lock_mutex(&state.current_strategy).clone(),
-        service_installed: cache.zapret_service.is_some(),
-        service_state: cache.zapret_service.clone(),
-        service_strategy: cache.zapret_service_strategy.clone(),
-        windivert_state: cache.windivert_service.clone(),
-        windivert_sys_present: zapret::engine::active()
-            .bin_dir()
-            .join("WinDivert64.sys")
-            .exists(),
-    };
+    let mut zapret = zapret::service::zapret_status_from(&state, cache.zapret_service.clone());
+    zapret.windivert_state = cache.windivert_service.clone();
+    zapret.service_strategy = cache.zapret_service_strategy.clone();
 
     let tg = tg_proxy::tg_status_cached(cache.tg_running);
 

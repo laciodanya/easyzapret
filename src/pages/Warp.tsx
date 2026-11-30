@@ -32,6 +32,7 @@ function asSelectable(mode: string | null | undefined): WarpMode | null {
 export function WarpPage() {
   const { t } = useTranslation();
   const { status, refreshStatus } = useStore();
+  const engine = useStore((s) => s.settings?.engine ?? "zapret1");
 
   const [details, setDetails] = useState<WarpStatus | null>(null);
   const [action, setAction] = useState<"starting" | "stopping" | null>(null);
@@ -42,7 +43,7 @@ export function WarpPage() {
   const warp = status?.warp;
   const installed = warp?.installed ?? details?.installed ?? false;
   const connected = warp?.connected ?? false;
-  const zapretOn = !!(status?.zapret.running || status?.zapret.serviceState === "RUNNING");
+  const zapretOn = !!status?.zapret.running && status.zapret.engine === engine;
 
   // What the client actually reports wins; while a change is being applied we show the target.
   const reportedMode = details?.mode ?? null;

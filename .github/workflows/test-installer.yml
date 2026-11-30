@@ -1,0 +1,71 @@
+name: Test installer
+
+on:
+  push:
+    branches: [zapret2release]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-installer-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    if: contains(github.event.head_commit.message, '[test-installer]')
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Frontend tests
+        run: npm test
+
+      - name: Frontend build
+        run: npm run build
+
+      - name: Rust formatting
+        working-directory: src-tauri
+        run: cargo fmt --all -- --check
+
+      - name: Rust lint
+        working-directory: src-tauri
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test --all-features
+
+      - name: Build Tauri app
+        shell: bash
+        run: npm run tauri build -- --verbose --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Upload test installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: EasyZapret_0.6.3_x64-setup.exe
+          if-no-files-found: error
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe

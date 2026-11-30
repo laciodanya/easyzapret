@@ -1,10 +1,15 @@
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+#[cfg(any(windows, test))]
+use std::path::Path;
+#[cfg(windows)]
+use std::time::{Duration, Instant};
 use tauri::State;
 
 #[cfg(windows)]
 use crate::util::run_capture;
+use crate::zapret::engine::{self, Engine};
 use crate::zapret::strategy;
 use crate::{logs, paths, AppState};
 
@@ -150,10 +155,15 @@ pub async fn check_data_updates() -> Vec<DataUpdateStatus> {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ZapretStatus {
-    /// winws.exe process is alive (either our child or external)
+    /// Our install's engine exe is running, or its service is RUNNING.
     pub running: bool,
-    /// Strategy we started manually in this session
+    /// Strategy of the launch we confirmed, or the service strategy.
     pub current_strategy: Option<String>,
+    pub engine: String,
+    pub launch_source: Option<String>,
+    pub launch_pid: Option<u32>,
+    /// winws/winws2 processes that are not this install's active engine.
+    pub conflicts: Vec<super::process::EngineConflict>,
     pub service_installed: bool,
     pub service_state: Option<String>,
     /// Strategy name stored in the registry by Install Service
@@ -226,58 +236,490 @@ pub fn service_strategy() -> Option<String> {
     registry_strategy()
 }
 
-/// Starts an already installed zapret service without recreating it or
-/// changing the strategy stored in its service command line.
-pub fn start_installed_service() -> Result<(), String> {
+/// `Some(true)` when the registered zapret service is running, `Some(false)`
+/// when it is installed and stopped, `None` when it is absent.
+/// Refuses a service whose executable lives outside the EasyZapret data dir.
+pub fn prepare_managed_service_switch() -> Result<Option<bool>, String> {
     #[cfg(not(windows))]
     {
-        Err("Windows only".into())
+        Ok(None)
     }
     #[cfg(windows)]
     {
         let Some(state) = query_service_state("zapret") else {
-            return Err("zapret service is not installed".into());
+            return Ok(None);
         };
-        if state == "RUNNING" {
+        let image = read_service_image_path()?;
+        let exe = strategy::parse_command_line(&image)
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("zapret ImagePath has no executable: {image}"))?;
+        if !path_is_under(&exe, &paths::data_dir()) {
+            return Err(format!(
+                "zapret service is not managed by EasyZapret (ImagePath {exe}). Remove it before switching engines."
+            ));
+        }
+        Ok(Some(state == "RUNNING" || state == "START_PENDING"))
+    }
+}
+
+/// `Some(true)` / `Some(false)` when a zapret service is installed and its
+/// ImagePath does / doesn't point at the active engine. `None` when no
+/// service is registered.
+pub fn installed_service_matches_engine(engine: Engine) -> Result<Option<bool>, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = engine;
+        Ok(None)
+    }
+    #[cfg(windows)]
+    {
+        if query_service_state("zapret").is_none() {
+            return Ok(None);
+        }
+        let image = read_service_image_path()?;
+        Ok(Some(strategy::image_path_targets_exe(
+            &image,
+            &engine.exe_path(),
+        )))
+    }
+}
+
+pub fn service_image_matches(engine: Engine) -> Result<bool, String> {
+    Ok(installed_service_matches_engine(engine)?.unwrap_or(false))
+}
+
+/// Stops the zapret service when its ImagePath is inside the EasyZapret data
+/// directory. A service that does not stop reports its state and PID.
+pub fn stop_our_service_if_managed() -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        if query_service_state("zapret").is_none() {
             return Ok(());
         }
-        tcp_enable();
-        let (ok, out) = run_capture("sc", &["start", "zapret"]);
-        if !ok && query_service_state("zapret").as_deref() != Some("RUNNING") {
-            return Err(format!("failed to start zapret service: {}", out.trim()));
+        let image = read_service_image_path()?;
+        let exe = strategy::parse_command_line(&image)
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        if !path_is_under(&exe, &paths::data_dir()) {
+            return Ok(());
         }
-        logs::append("zapret", "Installed zapret service started");
+        stop_zapret_service_and_wait().map_err(|error| {
+            let (_ok, out) = run_capture("sc", &["queryex", "zapret"]);
+            let (state, pid) = parse_sc_queryex(&out);
+            match (state, pid) {
+                (Some(state), Some(pid)) if pid != 0 => {
+                    format!("{error} (service {state}, pid {pid})")
+                }
+                (Some(state), _) => format!("{error} (service {state})"),
+                _ => error,
+            }
+        })
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn path_is_under(path: &str, root: &Path) -> bool {
+    let path = normalize_service_path(path);
+    let root = normalize_service_path(&root.to_string_lossy());
+    path == root || path.starts_with(&format!("{root}\\"))
+}
+
+#[cfg(any(windows, test))]
+fn normalize_service_path(path: &str) -> String {
+    path.trim()
+        .trim_matches('"')
+        .trim_start_matches(r"\\?\")
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn parse_reg_sz_value(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let tag = if line.contains("REG_EXPAND_SZ") {
+            "REG_EXPAND_SZ"
+        } else if line.contains("REG_SZ") {
+            "REG_SZ"
+        } else {
+            continue;
+        };
+        let pos = line.find(tag)?;
+        let value = line[pos + tag.len()..].trim();
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn parse_sc_queryex(text: &str) -> (Option<String>, Option<u32>) {
+    let mut state = None;
+    let mut pid = None;
+    for line in text.lines() {
+        let upper = line.to_uppercase();
+        if state.is_none() && upper.contains("STATE") {
+            state = line
+                .split(':')
+                .nth(1)
+                .and_then(|tail| tail.split_whitespace().last())
+                .map(str::to_string);
+        }
+        if pid.is_none() && upper.contains("PID") && !upper.contains("SPID") {
+            pid = line
+                .split(':')
+                .nth(1)
+                .and_then(|tail| tail.trim().parse().ok());
+        }
+    }
+    (state, pid)
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn marked_for_deletion(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("marked for deletion") || lower.contains("1072") || lower.contains("помечен")
+}
+
+#[cfg(windows)]
+fn read_service_image_path() -> Result<String, String> {
+    let (ok, out) = run_capture(
+        "reg",
+        &[
+            "query",
+            r"HKLM\System\CurrentControlSet\Services\zapret",
+            "/v",
+            "ImagePath",
+        ],
+    );
+    if !ok {
+        return Err(format!("failed to read zapret ImagePath: {}", out.trim()));
+    }
+    parse_reg_sz_value(&out).ok_or_else(|| format!("zapret ImagePath is missing: {}", out.trim()))
+}
+
+#[cfg(windows)]
+fn stop_zapret_service_and_wait() -> Result<(), String> {
+    if query_service_state("zapret").is_none() {
+        return Ok(());
+    }
+    if query_service_state("zapret").as_deref() != Some("STOPPED") {
+        let _ = run_capture("net", &["stop", "zapret"]);
+        let _ = run_capture("sc", &["stop", "zapret"]);
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        match query_service_state("zapret").as_deref() {
+            None | Some("STOPPED") => return Ok(()),
+            _ => std::thread::sleep(Duration::from_millis(300)),
+        }
+    }
+    Err("zapret service did not stop".into())
+}
+
+#[cfg(windows)]
+fn wait_for_running_pid() -> Result<u32, String> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut last = String::new();
+    while Instant::now() < deadline {
+        let (_ok, out) = run_capture("sc", &["queryex", "zapret"]);
+        last = out;
+        let (state, pid) = parse_sc_queryex(&last);
+        if state.as_deref() == Some("RUNNING") {
+            if let Some(pid) = pid.filter(|pid| *pid != 0) {
+                return Ok(pid);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    Err(format!(
+        "zapret service did not reach RUNNING: {}",
+        last.trim()
+    ))
+}
+
+#[cfg(windows)]
+fn confirm_service_pid(engine: Engine, pid: u32) -> Result<(), String> {
+    let Some(sys) = crate::util::process_snapshot() else {
+        return Err(format!("zapret service pid {pid} could not be inspected"));
+    };
+    let Some(process) = sys.process(sysinfo::Pid::from_u32(pid)) else {
+        return Err(format!("zapret service pid {pid} is not running"));
+    };
+    let name = process.name().to_string_lossy();
+    if !name.eq_ignore_ascii_case(engine.exe_name()) {
+        return Err(format!(
+            "zapret service pid {pid} is {name}, expected {}",
+            engine.exe_name()
+        ));
+    }
+    match process.exe() {
+        Some(path) if strategy::same_exe_path(path, &engine.exe_path()) => Ok(()),
+        Some(path) => Err(format!(
+            "zapret service pid {pid} is {}, expected {}",
+            path.display(),
+            engine.exe_path().display()
+        )),
+        None => Err(format!(
+            "zapret service pid {pid} has no readable executable path"
+        )),
+    }
+}
+
+#[cfg(windows)]
+fn write_service_strategy_name(strategy_file: &str) -> Result<(), String> {
+    let strategy_name = strategy_file.trim_end_matches(".bat");
+    let (ok, out) = run_capture(
+        "reg",
+        &[
+            "add",
+            r"HKLM\System\CurrentControlSet\Services\zapret",
+            "/v",
+            "zapret-discord-youtube",
+            "/t",
+            "REG_SZ",
+            "/d",
+            strategy_name,
+            "/f",
+        ],
+    );
+    if !ok {
+        return Err(format!(
+            "failed to store the service strategy name: {}",
+            out.trim()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn create_service(bin_path: &str) -> Result<(), String> {
+    let mut last = String::new();
+    for _ in 0..20 {
+        let (ok, out) = run_capture(
+            "sc",
+            &[
+                "create",
+                "zapret",
+                "binPath=",
+                bin_path,
+                "DisplayName=",
+                "zapret",
+                "start=",
+                "auto",
+            ],
+        );
+        if ok {
+            let _ = run_capture(
+                "sc",
+                &["description", "zapret", "Zapret DPI bypass software"],
+            );
+            return Ok(());
+        }
+        last = out;
+        if !marked_for_deletion(&last) {
+            return Err(format!("sc create failed: {}", last.trim()));
+        }
+        // delete → create can land while SCM still has the service marked
+        // for deletion. Wait, then configure it if the entry is visible again.
+        std::thread::sleep(Duration::from_millis(500));
+        if query_service_state("zapret").is_some() {
+            return config_service(bin_path);
+        }
+    }
+    Err(format!(
+        "zapret service is marked for deletion and could not be recreated: {}",
+        last.trim()
+    ))
+}
+
+#[cfg(windows)]
+fn config_service(bin_path: &str) -> Result<(), String> {
+    let (ok, out) = run_capture(
+        "sc",
+        &["config", "zapret", "binPath=", bin_path, "start=", "auto"],
+    );
+    if !ok {
+        return Err(format!("sc config failed: {}", out.trim()));
+    }
+    let _ = run_capture(
+        "sc",
+        &["description", "zapret", "Zapret DPI bypass software"],
+    );
+    Ok(())
+}
+
+/// Writes the strategy into the zapret service. An existing service is
+/// updated with `sc config` while it is stopped. A missing one is created.
+/// `start` controls whether it is started afterwards — an installed-but-stopped
+/// service stays stopped when this is false.
+pub fn configure_zapret_service_for(
+    engine: Engine,
+    strategy_file: &str,
+    start: bool,
+) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (engine, strategy_file, start);
+        Err("Windows only".into())
+    }
+    #[cfg(windows)]
+    {
+        strategy::ensure_user_lists_for(engine)
+            .map_err(|e| format!("failed to create user lists: {e}"))?;
+        let args = strategy::service_launch_args(engine, strategy_file)?;
+        let exe = engine.exe_path();
+        if !exe.is_file() {
+            return Err(format!(
+                "{} not found — install {} first",
+                engine.exe_name(),
+                engine.as_str()
+            ));
+        }
+        tcp_enable();
+        let bin_path = strategy::service_image_path(&exe, &args);
+        stop_zapret_service_and_wait()?;
+        if query_service_state("zapret").is_some() {
+            config_service(&bin_path)?;
+        } else {
+            create_service(&bin_path)?;
+        }
+        write_service_strategy_name(strategy_file)?;
+        logs::append(
+            "zapret",
+            &format!(
+                "Service configured for {} ({})",
+                strategy_file.trim_end_matches(".bat"),
+                engine.exe_name()
+            ),
+        );
+        if start {
+            start_installed_service_for(engine)?;
+        }
         Ok(())
     }
 }
 
-/// Stops the installed service and its driver while keeping the service
-/// registration intact, so the main power button can start it again later.
-pub fn stop_installed_service(state: &AppState) -> Result<(), String> {
-    ensure_zapret_released(state, false);
-    if query_service_state("zapret").as_deref() == Some("RUNNING") {
-        Err("zapret service did not stop".into())
-    } else {
-        logs::append("zapret", "Installed zapret service stopped");
-        Ok(())
+#[cfg(windows)]
+fn rollback_service_start() {
+    if let Err(error) = stop_zapret_service_and_wait() {
+        logs::error(
+            "zapret",
+            &format!("rollback of service start failed: {error}"),
+        );
+        return;
+    }
+    logs::append("zapret", "rolled back zapret service start via SCM");
+}
+
+/// Starts an already installed zapret service without recreating it or
+/// changing the strategy stored in its service command line.
+/// The ImagePath must already point at `engine`'s executable. After `sc start`
+/// this waits until the service is RUNNING and checks that its PID is that exe.
+pub fn start_installed_service_for(engine: Engine) -> Result<u32, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = engine;
+        Err("Windows only".into())
+    }
+    #[cfg(windows)]
+    {
+        let Some(_) = query_service_state("zapret") else {
+            return Err("zapret service is not installed".into());
+        };
+        let image = read_service_image_path()?;
+        if !strategy::image_path_targets_exe(&image, &engine.exe_path()) {
+            let shown = strategy::parse_command_line(&image)
+                .into_iter()
+                .next()
+                .unwrap_or(image);
+            return Err(format!(
+                "zapret service ImagePath points at {shown}, expected {}",
+                engine.exe_path().display()
+            ));
+        }
+        let state_before = query_service_state("zapret");
+        let already_active = matches!(
+            state_before.as_deref(),
+            Some("RUNNING") | Some("START_PENDING")
+        );
+        // SCM stop is only allowed after *this* sc start returns success.
+        // A service that was already running or already starting is left as-is.
+        let mut start_succeeded = false;
+        if !already_active {
+            tcp_enable();
+            let (ok, out) = run_capture("sc", &["start", "zapret"]);
+            if ok {
+                start_succeeded = true;
+            } else {
+                let now = query_service_state("zapret");
+                let pending = out.to_lowercase().contains("start_pending")
+                    || out.to_lowercase().contains("1056")
+                    || matches!(now.as_deref(), Some("RUNNING") | Some("START_PENDING"));
+                if !pending {
+                    return Err(format!("failed to start zapret service: {}", out.trim()));
+                }
+            }
+        }
+        let pid = match wait_for_running_pid() {
+            Ok(pid) => pid,
+            Err(error) => {
+                if start_succeeded {
+                    rollback_service_start();
+                }
+                return Err(error);
+            }
+        };
+        if let Err(error) = confirm_service_pid(engine, pid) {
+            if start_succeeded {
+                rollback_service_start();
+            }
+            return Err(error);
+        }
+        logs::append(
+            "zapret",
+            &format!(
+                "Installed zapret service is RUNNING (pid {pid}, {})",
+                engine.exe_name()
+            ),
+        );
+        Ok(pid)
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn start_installed_service() -> Result<(), String> {
+    start_installed_service_for(engine::active()).map(|_| ())
+}
+
+pub fn zapret_status_from(state: &AppState, service_state: Option<String>) -> ZapretStatus {
+    let observed = super::process::observe(state, service_state.as_deref());
+    ZapretStatus {
+        running: observed.running,
+        current_strategy: observed.strategy,
+        engine: observed.engine.as_str().to_string(),
+        launch_source: observed.source,
+        launch_pid: observed.pid,
+        conflicts: observed.conflicts,
+        service_installed: service_state.is_some(),
+        service_state,
+        service_strategy: registry_strategy(),
+        windivert_state: query_service_state("WinDivert"),
+        windivert_sys_present: observed.engine.bin_dir().join("WinDivert64.sys").exists(),
     }
 }
 
 #[tauri::command]
 pub fn zapret_status(state: State<'_, AppState>) -> ZapretStatus {
     let service_state = query_service_state("zapret");
-    ZapretStatus {
-        running: super::process::winws_running(),
-        current_strategy: crate::util::lock_mutex(&state.current_strategy).clone(),
-        service_installed: service_state.is_some(),
-        service_state,
-        service_strategy: registry_strategy(),
-        windivert_state: query_service_state("WinDivert"),
-        windivert_sys_present: super::engine::active()
-            .bin_dir()
-            .join("WinDivert64.sys")
-            .exists(),
-    }
+    zapret_status_from(&state, service_state)
 }
 
 /// Enables TCP timestamps like service.bat does before installing/starting.
@@ -298,117 +740,39 @@ pub fn tcp_enable() {
     }
 }
 
-/// Install Service: parity with service.bat — parse strategy args, recreate
-/// the "zapret" service with start=auto and remember the strategy in registry.
+/// Install Service: parse strategy args, create or update the stopped zapret
+/// service in place, then start it and confirm the PID.
 #[tauri::command]
-pub fn install_zapret_service(strategy_file: String) -> Result<(), String> {
-    #[cfg(not(windows))]
-    {
-        let _ = strategy_file;
-        Err("Windows only".into())
-    }
-    #[cfg(windows)]
-    {
-        strategy::ensure_user_lists().map_err(|e| format!("failed to create user lists: {e}"))?;
-        let args = strategy::winws_args(&strategy_file)?;
-        tcp_enable();
-
-        let engine = super::engine::active();
-        let exe = engine.exe_path();
-        if !exe.is_file() {
-            return Err(format!(
-                "{} not found — install {} first",
-                engine.exe_name(),
-                engine.as_str()
-            ));
-        }
-        let bin_path = format!(
-            "\"{}\" {}",
-            exe.display(),
-            strategy::service_args_string(&args)
-        );
-
-        let _ = run_capture("net", &["stop", "zapret"]);
-        let _ = run_capture("sc", &["delete", "zapret"]);
-
-        let (ok, out) = run_capture(
-            "sc",
-            &[
-                "create",
-                "zapret",
-                "binPath=",
-                &bin_path,
-                "DisplayName=",
-                "zapret",
-                "start=",
-                "auto",
-            ],
-        );
-        if !ok {
-            return Err(format!("sc create failed: {}", out.trim()));
-        }
-        let _ = run_capture(
-            "sc",
-            &["description", "zapret", "Zapret DPI bypass software"],
-        );
-        let (started, start_out) = run_capture("sc", &["start", "zapret"]);
-
-        let strategy_name = strategy_file.trim_end_matches(".bat");
-        let _ = run_capture(
-            "reg",
-            &[
-                "add",
-                r"HKLM\System\CurrentControlSet\Services\zapret",
-                "/v",
-                "zapret-discord-youtube",
-                "/t",
-                "REG_SZ",
-                "/d",
-                strategy_name,
-                "/f",
-            ],
-        );
-
-        logs::append(
-            "zapret",
-            &format!("Service installed with strategy: {strategy_name}"),
-        );
-        if !started {
-            return Err(format!(
-                "service created but failed to start: {}",
-                start_out.trim()
-            ));
-        }
-        Ok(())
-    }
+pub fn install_zapret_service(
+    state: State<'_, AppState>,
+    strategy_file: String,
+) -> Result<(), String> {
+    let _guard = super::process::lock_lifecycle();
+    super::process::reject_user_start(&state)?;
+    configure_zapret_service_for(engine::active(), &strategy_file, true)
 }
 
 /// Kills winws and stops WinDivert. When `delete_services` is true, also
 /// removes the zapret / WinDivert SCM entries so nothing can respawn winws
 /// while zapret/bin files are being replaced (mirrors installer hooks.nsh).
-pub fn ensure_zapret_released(state: &AppState, delete_services: bool) {
-    release_engines(state, delete_services, delete_services);
+pub fn ensure_zapret_released(state: &AppState, delete_services: bool) -> Result<(), String> {
+    release_engines(state, delete_services, delete_services)
 }
 
-/// Engine switch teardown: delete the `zapret` service (so it can be recreated
-/// under winws2) but only *stop* WinDivert — deleting WinDivert14 left the
+/// Engine switch teardown: stop the zapret service but keep its SCM entry so
+/// the next step can `sc config` it in place. Deleting it races with "marked
+/// for deletion". WinDivert is only stopped — deleting WinDivert14 left the
 /// next start unable to open the driver.
-pub fn release_for_engine_switch(state: &AppState) {
-    release_engines(state, true, false);
+pub fn release_for_engine_switch(state: &AppState) -> Result<(), String> {
+    release_engines(state, false, false)
 }
 
-fn release_engines(state: &AppState, delete_zapret_service: bool, delete_windivert: bool) {
-    #[cfg(windows)]
-    {
-        for _ in 0..3 {
-            let _ = run_capture("net", &["stop", "zapret"]);
-            std::thread::sleep(std::time::Duration::from_millis(350));
-        }
-    }
-
-    super::process::stop(state);
-    super::process::force_kill_engine_exes();
-
+fn release_engines(
+    state: &AppState,
+    delete_zapret_service: bool,
+    delete_windivert: bool,
+) -> Result<(), String> {
+    super::process::stop_our_install_locked(state)?;
     #[cfg(windows)]
     {
         if delete_zapret_service {
@@ -421,19 +785,18 @@ fn release_engines(state: &AppState, delete_zapret_service: bool, delete_windive
                 let _ = run_capture("sc", &["delete", name]);
             }
         }
-        super::process::force_kill_engine_exes();
-        super::process::wait_for_engine_exes_exit(std::time::Duration::from_secs(6));
     }
-
     #[cfg(not(windows))]
     {
         let _ = (delete_zapret_service, delete_windivert);
     }
+    Ok(())
 }
 
 /// Snapshot of how zapret was running before an update, so the previous
 /// state can be restored once the new files are in place.
 pub struct ZapretRunState {
+    pub engine: super::engine::Engine,
     pub manual_strategy: Option<String>,
     #[cfg_attr(not(windows), allow(dead_code))]
     pub service_installed: bool,
@@ -443,7 +806,9 @@ pub struct ZapretRunState {
 }
 
 /// Fully stops zapret so its files can be replaced during an update.
-pub fn stop_for_update(state: &AppState) -> ZapretRunState {
+pub fn stop_for_update(state: &AppState) -> Result<ZapretRunState, String> {
+    let engine = super::engine::active();
+    let _guard = super::process::lock_lifecycle();
     #[cfg(windows)]
     let service_installed = query_service_state("zapret").is_some();
     #[cfg(not(windows))]
@@ -454,32 +819,27 @@ pub fn stop_for_update(state: &AppState) -> ZapretRunState {
     #[cfg(not(windows))]
     let service_was_running = false;
 
-    let manual_was_running = !service_installed && super::process::winws_running();
+    let manual_was_running =
+        !service_installed && !super::process::our_processes(engine).is_empty();
     let manual_strategy = if manual_was_running {
-        state
-            .current_strategy
-            .lock()
-            .unwrap()
-            .clone()
-            .or_else(|| crate::settings::load().selected_strategy)
+        super::process::launch_strategy(state)
+            .or_else(|| super::engine::selected_strategy(engine))
             .or_else(|| Some("general.bat".into()))
     } else {
         None
     };
 
-    // The service points at the same C:\\EasyZapret path after the swap, so
-    // deleting and recreating it only adds failure modes and can destroy a
-    // service installed outside EasyZapret. Stopping it is sufficient.
-    ensure_zapret_released(state, false);
+    ensure_zapret_released(state, false)?;
     logs::append(
         "zapret",
         "Stopped zapret for update (service registration preserved)",
     );
-    ZapretRunState {
+    Ok(ZapretRunState {
+        engine,
         manual_strategy,
         service_installed,
         service_was_running,
-    }
+    })
 }
 
 /// Restores the zapret run state captured by `stop_for_update` after the
@@ -502,7 +862,7 @@ pub fn restore_after_update(state: &AppState, prev: &ZapretRunState) -> Result<(
         }
     }
     if let Some(bat) = &prev.manual_strategy {
-        super::process::start_strategy(state, bat)
+        super::process::start_strategy_for(state, prev.engine, bat)
             .map_err(|e| format!("strategy restart after update failed: {e}"))?;
         wait_for_stable_winws()
             .map_err(|e| format!("strategy '{bat}' did not stay running: {e}"))?;
@@ -538,7 +898,8 @@ pub fn remove_zapret_services(state: State<'_, AppState>) -> Result<(), String> 
     }
     #[cfg(windows)]
     {
-        ensure_zapret_released(&state, true);
+        let _guard = super::process::lock_lifecycle();
+        ensure_zapret_released(&state, true)?;
         logs::append(
             "zapret",
             "Services removed (zapret, WinDivert, WinDivert14)",
@@ -944,4 +1305,61 @@ pub fn set_active_fake(kind: String, file: String) -> Result<ActiveFakesStatus, 
         &format!("Active fake {active_name} <- {stem}.bin (restart zapret to apply)"),
     );
     get_active_fakes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_reg_image_path_with_spaces() {
+        let output = r#"
+HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\zapret
+    ImagePath    REG_EXPAND_SZ    "C:\Program Files\EasyZapret\zapret2\bin\winws2.exe" --chdir --name="GameFilter UDP"
+"#;
+        assert_eq!(
+            parse_reg_sz_value(output).as_deref(),
+            Some(
+                "\"C:\\Program Files\\EasyZapret\\zapret2\\bin\\winws2.exe\" --chdir --name=\"GameFilter UDP\""
+            )
+        );
+    }
+
+    #[test]
+    fn parses_queryex_running_pid() {
+        let output = r#"
+SERVICE_NAME: zapret
+        TYPE               : 10  WIN32_OWN_PROCESS
+        STATE              : 4  RUNNING
+        WIN32_EXIT_CODE    : 0  (0x0)
+        PID                : 4321
+        FLAGS              :
+"#;
+        assert_eq!(
+            parse_sc_queryex(output),
+            (Some("RUNNING".into()), Some(4321))
+        );
+    }
+
+    #[test]
+    fn detects_service_marked_for_deletion() {
+        assert!(marked_for_deletion(
+            "[SC] CreateService FAILED 1072: The specified service has been marked for deletion."
+        ));
+        assert!(marked_for_deletion(
+            "Ошибка: указанная служба помечена на удаление."
+        ));
+        assert!(!marked_for_deletion("The service is running"));
+    }
+
+    #[test]
+    fn managed_service_must_live_under_the_data_dir() {
+        let root = Path::new("C:\\EasyZapret");
+        assert!(path_is_under(
+            "C:\\EasyZapret\\zapret2\\bin\\winws2.exe",
+            root
+        ));
+        assert!(!path_is_under("C:\\EasyZapret2\\bin\\winws.exe", root));
+        assert!(!path_is_under("D:\\zapret\\bin\\winws.exe", root));
+    }
 }

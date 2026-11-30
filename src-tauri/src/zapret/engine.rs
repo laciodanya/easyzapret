@@ -104,17 +104,11 @@ pub struct EngineSwitchResult {
     pub settings: settings::Settings,
 }
 
-static ENGINE_SWITCH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// Stops the zapret Windows service (deleted so it can be recreated for the
-/// new engine), kills both binaries, and stops WinDivert — but does **not**
-/// delete the WinDivert SCM entries. Deleting them left winws2 unable to
-/// reopen the driver until a full reinstall, which looked like “Zapret starts
-/// then immediately dies” after switching to Zapret 2.
-pub fn teardown_both_engines(state: &AppState) {
-    super::service::release_for_engine_switch(state);
-    super::process::force_kill_engine_exes();
-    super::process::wait_for_engine_exes_exit(std::time::Duration::from_secs(8));
+/// Stops our service and both of our engine exes. Returns an error with the
+/// surviving PID when the old instance is still alive. Does not kill a
+/// winws that belongs to another install.
+pub fn teardown_both_engines(state: &AppState) -> Result<(), String> {
+    super::service::release_for_engine_switch(state)
 }
 
 #[tauri::command]
@@ -124,18 +118,22 @@ pub async fn set_zapret_engine(
     engine: String,
 ) -> Result<EngineSwitchResult, String> {
     let target = Engine::parse(&engine).ok_or_else(|| "unknown_engine".to_string())?;
-    let _guard = ENGINE_SWITCH_LOCK.lock().await;
 
     if state.tests_running.load(Ordering::SeqCst) {
         return Err("zapret_tests_running".into());
+    }
+    if state.files_busy.load(Ordering::SeqCst) {
+        return Err("files_busy".into());
     }
     if state.autopilot_busy.load(Ordering::SeqCst) {
         return Err("autopilot_busy".into());
     }
 
     let previous = active();
-    let service_was_installed = super::service::query_service_state("zapret").is_some();
-    let previous_strategy_for_service = if service_was_installed {
+    // Decide before teardown. A foreign zapret service is left alone, and a
+    // failure here does not stop the engine that is still running.
+    let service_was_running = super::service::prepare_managed_service_switch()?;
+    let previous_strategy_for_service = if service_was_running.is_some() {
         super::service::service_strategy()
             .map(|name| format!("{name}.bat"))
             .or_else(|| selected_strategy(previous))
@@ -156,13 +154,21 @@ pub async fn set_zapret_engine(
         });
     }
 
+    let _lifecycle = super::process::lock_lifecycle();
+    if state.tests_running.load(Ordering::SeqCst) {
+        return Err("zapret_tests_running".into());
+    }
+    if state.files_busy.load(Ordering::SeqCst) {
+        return Err("files_busy".into());
+    }
     {
         let owned = state.inner();
-        teardown_both_engines(owned);
+        teardown_both_engines(owned)?;
     }
 
     // Prefer an existing per-engine strategy; otherwise pick general.bat / first.
     let fallback_bat = previous_strategy_for_service
+        .clone()
         .filter(|name| target.root_dir().join(name).is_file())
         .or_else(|| {
             super::strategy::list_strategies_for(target)
@@ -175,8 +181,49 @@ pub async fn set_zapret_engine(
                 })
         });
 
+    let fallback_ready = fallback_bat.clone();
+    if let Some(was_running) = service_was_running {
+        let bat = match selected_strategy(target)
+            .filter(|name| target.root_dir().join(name).is_file())
+            .or(fallback_ready)
+        {
+            Some(bat) => bat,
+            None => {
+                restore_previous_service(
+                    previous,
+                    previous_strategy_for_service.as_deref(),
+                    was_running,
+                );
+                return Err("no strategy file to configure the zapret service".into());
+            }
+        };
+        if let Err(e) = super::service::configure_zapret_service_for(target, &bat, false) {
+            restore_previous_service(
+                previous,
+                previous_strategy_for_service.as_deref(),
+                was_running,
+            );
+            return Err(format!("failed to update the zapret service: {e}"));
+        }
+        if was_running {
+            match super::service::start_installed_service_for(target) {
+                Ok(pid) => super::process::remember_service_launch(&state, target, &bat, pid),
+                Err(e) => {
+                    restore_previous_service(
+                        previous,
+                        previous_strategy_for_service.as_deref(),
+                        true,
+                    );
+                    return Err(format!(
+                        "failed to start the zapret service after the engine switch: {e}"
+                    ));
+                }
+            }
+        }
+    }
+
     let mut show_tour = false;
-    let next_settings = settings::update(|s| {
+    let next_settings = match settings::update(|s| {
         s.engine = target;
         if target == Engine::Zapret2 && !s.zapret2_tour_seen {
             show_tour = true;
@@ -193,23 +240,21 @@ pub async fn set_zapret_engine(
                 }
             }
         }
-    })?;
-
-    let mut service_reinstalled = false;
-    if service_was_installed {
-        let bat = selected_strategy(target).or(fallback_bat);
-        if let Some(bat) = bat {
-            match super::service::install_zapret_service(bat) {
-                Ok(()) => service_reinstalled = true,
-                Err(e) => {
-                    logs::error(
-                        "zapret",
-                        &format!("service reinstall after engine switch failed: {e}"),
-                    );
-                }
+    }) {
+        Ok(settings) => settings,
+        Err(e) => {
+            if let Some(was_running) = service_was_running {
+                restore_previous_service(
+                    previous,
+                    previous_strategy_for_service.as_deref(),
+                    was_running,
+                );
             }
+            return Err(e);
         }
-    }
+    };
+
+    let service_reinstalled = service_was_running.is_some();
 
     logs::append(
         "zapret",
@@ -227,6 +272,22 @@ pub async fn set_zapret_engine(
         show_tour,
         settings: next_settings,
     })
+}
+
+fn restore_previous_service(previous: Engine, strategy: Option<&str>, was_running: bool) {
+    let Some(strategy) = strategy.filter(|name| previous.root_dir().join(name).is_file()) else {
+        logs::error(
+            "zapret",
+            "could not restore the previous zapret service: strategy file is missing",
+        );
+        return;
+    };
+    if let Err(e) = super::service::configure_zapret_service_for(previous, strategy, was_running) {
+        logs::error(
+            "zapret",
+            &format!("failed to restore the previous zapret service: {e}"),
+        );
+    }
 }
 
 #[tauri::command]

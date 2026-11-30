@@ -17,6 +17,7 @@ const KNOWN_ERRORS = [
   "zapret1_not_installed",
   "zapret2_not_installed",
   "zapret_tests_running",
+  "files_busy",
 ];
 
 export function errText(t: TFunction, e: unknown): string {

@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,21 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::{logs, paths, settings};
 
 static INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Keeps user Start refused until this guard drops, including across awaits
+/// while the component directory is being replaced.
+struct FilesBusyGuard<'a>(&'a AtomicBool);
+
+impl Drop for FilesBusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn block_user_start(state: &crate::AppState) -> Result<FilesBusyGuard<'_>, String> {
+    crate::zapret::process::reserve_files(state)?;
+    Ok(FilesBusyGuard(&state.files_busy))
+}
 
 pub const ZAPRET_REPO: &str = "Flowseal/zapret-discord-youtube";
 pub const TG_REPO: &str = "Flowseal/tg-ws-proxy";
@@ -630,7 +646,7 @@ async fn relocate_zapret_dir(app: &AppHandle, backup: &Path) -> Result<bool, Str
     for attempt in 0..8u32 {
         if attempt > 0 {
             let state = app.state::<crate::AppState>();
-            crate::zapret::service::ensure_zapret_released(&state, false);
+            let _ = crate::zapret::service::ensure_zapret_released(&state, false);
             tokio::time::sleep(std::time::Duration::from_millis(
                 400 + u64::from(attempt) * 350,
             ))
@@ -755,11 +771,11 @@ async fn install_zapret(app: &AppHandle) -> Result<String, String> {
     unblock_files(&staging);
 
     // Only now stop the active instance and preserve the complete old tree as
-    // a rollback point.
-    let prev_state = {
-        let state = app.state::<crate::AppState>();
-        crate::zapret::service::stop_for_update(&state)
-    };
+    // a rollback point. User Start stays refused until this function returns,
+    // including the file swap below.
+    let busy_state = app.state::<crate::AppState>();
+    let _block_start = block_user_start(&busy_state)?;
+    let prev_state = crate::zapret::service::stop_for_update(&busy_state)?;
     let old_tree = temporary_path("zapret.previous");
     remove_temporary(&old_tree);
 
@@ -846,7 +862,7 @@ async fn install_zapret(app: &AppHandle) -> Result<String, String> {
     };
     if let Err(restore_error) = restore_result {
         let state = app.state::<crate::AppState>();
-        crate::zapret::service::ensure_zapret_released(&state, false);
+        let _ = crate::zapret::service::ensure_zapret_released(&state, false);
         let rollback = rollback_zapret_swap(&old_tree);
         let version_rollback = settings::update(|s| s.zapret_version = previous_version.clone());
         let runtime_rollback = if rollback.is_ok() {
@@ -927,7 +943,7 @@ async fn relocate_zapret2_dir(app: &AppHandle, backup: &Path) -> Result<bool, St
     for attempt in 0..8u32 {
         if attempt > 0 {
             let state = app.state::<crate::AppState>();
-            crate::zapret::service::ensure_zapret_released(&state, false);
+            let _ = crate::zapret::service::ensure_zapret_released(&state, false);
             tokio::time::sleep(std::time::Duration::from_millis(
                 400 + u64::from(attempt) * 350,
             ))
@@ -1043,10 +1059,9 @@ async fn install_zapret2_inner(app: &AppHandle) -> Result<String, String> {
     }
     unblock_files(&staging);
 
-    let prev_state = {
-        let state = app.state::<crate::AppState>();
-        crate::zapret::service::stop_for_update(&state)
-    };
+    let busy_state = app.state::<crate::AppState>();
+    let _block_start = block_user_start(&busy_state)?;
+    let prev_state = crate::zapret::service::stop_for_update(&busy_state)?;
     let old_tree = temporary_path("zapret2.previous");
     remove_temporary(&old_tree);
 

@@ -217,6 +217,10 @@ const handlers: Record<string, Handler> = {
     zapret: {
       running: state.zapretRunning,
       currentStrategy: state.zapretRunning ? state.settings.selectedStrategy : null,
+      engine: state.settings.engine,
+      launchSource: state.zapretRunning ? "manual" : null,
+      launchPid: state.zapretRunning ? 4242 : null,
+      conflicts: [],
       serviceInstalled: false,
       serviceState: null,
       serviceStrategy: null,

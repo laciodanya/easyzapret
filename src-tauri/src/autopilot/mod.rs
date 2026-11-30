@@ -482,14 +482,10 @@ fn mark_result(persisted: &mut PersistedState, strategy: &str, health: u32, heal
 }
 
 fn current_strategy(state: &AppState) -> String {
+    let engine = crate::zapret::engine::active();
     crate::zapret::service::service_strategy()
-        .or_else(|| {
-            crate::util::lock_mutex(&state.current_strategy)
-                .clone()
-                .or_else(|| {
-                    crate::zapret::engine::selected_strategy(crate::zapret::engine::active())
-                })
-        })
+        .or_else(|| crate::zapret::process::launch_strategy(state))
+        .or_else(|| crate::zapret::engine::selected_strategy(engine))
         .unwrap_or_else(|| "general.bat".into())
 }
 
@@ -505,9 +501,9 @@ async fn switch_to(app: &AppHandle, next: &str) -> Result<(), String> {
     let name = next.to_string();
     let result = tokio::task::spawn_blocking(move || {
         let state = handle.state::<AppState>();
-        crate::zapret::process::stop(&state);
-        crate::zapret::process::wait_for_winws_exit(Duration::from_secs(8));
-        crate::zapret::process::start_strategy(&state, &name)
+        let engine = crate::zapret::engine::active();
+        crate::zapret::process::stop_engine(&state, engine)?;
+        crate::zapret::process::start_strategy_for(&state, engine, &name)
     })
     .await
     .map_err(|e| format!("switch task failed: {e}"))?;
@@ -830,7 +826,10 @@ pub async fn run_health_cycle(app: AppHandle, force: bool) -> Option<u32> {
     let _busy = AutopilotBusyGuard(app.clone());
 
     let cfg = settings::load().autopilot;
-    if !cfg.enabled || state.tests_running.load(Ordering::SeqCst) {
+    if !cfg.enabled
+        || state.tests_running.load(Ordering::SeqCst)
+        || state.files_busy.load(Ordering::SeqCst)
+    {
         return None;
     }
     let interval = cfg.interval_minutes.clamp(5, 120);

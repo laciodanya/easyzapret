@@ -321,37 +321,38 @@ pub async fn run_boot_sequence(app: AppHandle) {
     logs::append("app", "autostart: boot sequence started");
 
     if wants_zapret && !crate::warp::zapret_running() {
-        let service_state = crate::zapret::service::query_service_state("zapret");
-        if service_state.is_some() {
-            if service_state.as_deref() != Some("RUNNING") {
-                match crate::zapret::service::start_installed_service() {
-                    Ok(()) => logs::append("app", "autostart: installed zapret service started"),
-                    Err(e) => logs::append(
-                        "app",
-                        &format!("autostart: installed zapret service failed — {e}"),
-                    ),
+        let engine = crate::zapret::engine::active();
+        let app_handle = app.clone();
+        let started = tokio::task::spawn_blocking(move || {
+            let state = app_handle.state::<AppState>();
+            let _guard = crate::zapret::process::lock_lifecycle();
+            crate::zapret::process::reject_user_start(&state)?;
+            let service_state = crate::zapret::service::query_service_state("zapret");
+            if service_state.is_some() {
+                if !crate::zapret::service::service_image_matches(engine).unwrap_or(false) {
+                    return Err(
+                        "zapret service ImagePath does not point at the active engine".into(),
+                    );
                 }
+                if service_state.as_deref() == Some("RUNNING") {
+                    return Ok(());
+                }
+                let pid = crate::zapret::service::start_installed_service_for(engine)?;
+                let strategy = crate::zapret::engine::selected_strategy(engine)
+                    .unwrap_or_else(|| "general.bat".into());
+                crate::zapret::process::remember_service_launch(&state, engine, &strategy, pid);
+                Ok(())
+            } else {
+                let strategy = crate::zapret::engine::selected_strategy(engine)
+                    .unwrap_or_else(|| "general.bat".into());
+                crate::zapret::process::start_strategy_locked(&state, engine, &strategy)
             }
-        } else {
-            let strategy = settings::load()
-                .selected_strategy
-                .unwrap_or_else(|| "general.bat".into());
-            let strategy_log = strategy.clone();
-            let app_handle = app.clone();
-            let started = tokio::task::spawn_blocking(move || {
-                let state = app_handle.state::<AppState>();
-                crate::zapret::process::start_strategy(&state, &strategy)
-            })
-            .await;
-
-            match started {
-                Ok(Ok(())) => logs::append(
-                    "app",
-                    &format!("autostart: zapret started ({strategy_log})"),
-                ),
-                Ok(Err(e)) => logs::append("app", &format!("autostart: zapret failed — {e}")),
-                Err(e) => logs::append("app", &format!("autostart: zapret task failed — {e}")),
-            }
+        })
+        .await;
+        match started {
+            Ok(Ok(())) => logs::append("app", "autostart: zapret started"),
+            Ok(Err(e)) => logs::append("app", &format!("autostart: zapret failed — {e}")),
+            Err(e) => logs::append("app", &format!("autostart: zapret task failed — {e}")),
         }
 
         if wants_warp && !wait_for_zapret(Duration::from_secs(30)).await {

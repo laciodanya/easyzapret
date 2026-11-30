@@ -897,9 +897,11 @@ mod windows {
     fn stage_selected_strategy(stage: &Path) -> Option<String> {
         let bytes = std::fs::read(stage.join("config.json")).ok()?;
         let settings: settings::Settings = serde_json::from_slice(&bytes).ok()?;
-        settings
-            .selected_strategy
-            .filter(|name| valid_strategy_name(name))
+        let selected = match settings.engine {
+            zapret::engine::Engine::Zapret2 => settings.selected_strategy_zapret2,
+            zapret::engine::Engine::Zapret1 => settings.selected_strategy,
+        };
+        selected.filter(|name| valid_strategy_name(name))
     }
 
     fn capture_restore_plan(
@@ -938,12 +940,12 @@ mod windows {
             let _ = util::run_capture("net", &["stop", "zapret"]);
             let _ = util::run_capture("sc", &["stop", "zapret"]);
         }
-        zapret::process::force_kill_winws();
+        let engine = zapret::engine::active();
+        zapret::process::stop_engine_processes(engine)?;
         for service in ["WinDivert", "WinDivert14"] {
             let _ = util::run_capture("net", &["stop", service]);
             let _ = util::run_capture("sc", &["stop", service]);
         }
-        zapret::process::wait_for_winws_exit(Duration::from_secs(6));
         if zapret::process::winws_running() {
             return Err("winws.exe did not stop for the storage migration".into());
         }

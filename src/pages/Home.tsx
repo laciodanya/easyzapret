@@ -94,8 +94,8 @@ export function HomePage() {
   const warp = status?.warp;
   const engine = settings?.engine ?? "zapret1";
   const zapret2 = engine === "zapret2";
-  const zapretOn = !!(zapret?.running || zapret?.serviceState === "RUNNING");
-  const viaService = !!zapret?.serviceInstalled;
+  const zapretOn = !!zapret?.running && zapret.engine === engine;
+  const viaService = zapretOn && zapret?.launchSource === "service";
   const strategyName = viaService
     ? (zapret?.serviceStrategy ?? t("home.noStrategy"))
     : ((zapret?.currentStrategy ?? activeStrategy(settings))?.replace(/\.bat$/i, "") ??
@@ -167,8 +167,8 @@ export function HomePage() {
       const ready = await waitForStatus(
         (next) =>
           value
-            ? next.zapret.running || next.zapret.serviceState === "RUNNING"
-            : !next.zapret.running && next.zapret.serviceState !== "RUNNING",
+            ? next.zapret.running && next.zapret.engine === engine
+            : !next.zapret.running || next.zapret.engine !== engine,
         (next) => useStore.setState({ status: next }),
         30_000,
       );
@@ -261,6 +261,11 @@ export function HomePage() {
           <p className={error ? "mt-1.5 max-w-md text-sm text-fail" : "mt-1.5 text-sm text-muted"}>
             {error ?? (viaService ? t("home.viaService", { name: strategyName }) : null)}
           </p>
+          {zapret?.conflicts?.map((conflict) => (
+            <p key={conflict.pid} className="max-w-md text-sm text-warn">
+              {t("home.foreignWinws", { pid: conflict.pid, path: conflict.path })}
+            </p>
+          ))}
         </div>
         <div
           data-tour="engine-toggle"

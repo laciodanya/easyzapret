@@ -138,9 +138,18 @@ export interface EngineSwitchResult {
   settings: Settings;
 }
 
+export interface ZapretConflict {
+  pid: number;
+  path: string;
+}
+
 export interface ZapretStatus {
   running: boolean;
   currentStrategy: string | null;
+  engine: ZapretEngine;
+  launchSource: "manual" | "service" | "process" | null;
+  launchPid: number | null;
+  conflicts: ZapretConflict[];
   serviceInstalled: boolean;
   serviceState: string | null;
   serviceStrategy: string | null;

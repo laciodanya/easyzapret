@@ -83,16 +83,26 @@ fn load_targets() -> Vec<StandardTarget> {
     targets
 }
 
-/// Polls until the active engine exe is running, matching Flowseal Wait-WinwsReady.
-async fn wait_engine_ready(max_wait: std::time::Duration) -> bool {
+/// True while this exact child is still running.
+async fn wait_child_alive(child: &mut std::process::Child, max_wait: std::time::Duration) -> bool {
     let deadline = tokio::time::Instant::now() + max_wait;
-    while tokio::time::Instant::now() < deadline {
-        if crate::zapret::process::winws_running() {
-            return true;
+    let started = tokio::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return false,
+            Ok(None) if started.elapsed() >= std::time::Duration::from_millis(300) => return true,
+            Ok(None) => {}
+            Err(_) => return false,
         }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        if tokio::time::Instant::now() >= deadline {
+            return matches!(child.try_wait(), Ok(None));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     }
-    crate::zapret::process::winws_running()
+}
+
+fn child_still_running(child: &mut std::process::Child) -> bool {
+    matches!(child.try_wait(), Ok(None))
 }
 
 fn convert_target(name: &str, value: &str) -> StandardTarget {
@@ -551,9 +561,7 @@ pub async fn run_tests(
     if state.autopilot_busy.load(Ordering::SeqCst) {
         return Err("autopilot_busy".into());
     }
-    if state.tests_running.swap(true, Ordering::SeqCst) {
-        return Err("tests_already_running".into());
-    }
+    crate::zapret::process::reserve_tests(&state)?;
     state.tests_cancel.store(false, Ordering::SeqCst);
 
     // The PS script refuses to run while the zapret service is installed.
@@ -595,15 +603,15 @@ async fn run_tests_inner(
     service_ids: &[String],
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let was_running_strategy = crate::util::lock_mutex(&state.current_strategy).clone();
-    if crate::zapret::process::any_engine_exe_running() && was_running_strategy.is_none() {
-        return Err(
-            "winws/winws2 is already running outside this EasyZapret session; stop it before testing strategies"
-                .into(),
-        );
-    }
-
     let engine = crate::zapret::engine::active();
+    let was_running_strategy = crate::zapret::process::launch_strategy(&state);
+    let foreign = crate::zapret::process::foreign_conflicts(engine);
+    if !foreign.is_empty() {
+        return Err(format!(
+            "winws is already running outside EasyZapret: {}",
+            crate::zapret::process::describe_conflicts(&foreign)
+        ));
+    }
     logs::append(
         "tests",
         &format!(
@@ -688,56 +696,53 @@ async fn run_tests_inner(
         );
         logs::append("tests", &format!("--- Config: {config} ---"));
 
-        // Fresh start for each config — kill both engines so WinDivert is free.
-        crate::zapret::process::force_kill_engine_exes();
-        crate::zapret::process::wait_for_engine_exes_exit(std::time::Duration::from_secs(4));
-
-        let engine = crate::zapret::engine::active();
+        // Stop and spawn under one lock so a user Start cannot land in between.
         let bat_path = engine.root_dir().join(config);
-        if !bat_path.is_file() {
-            let e = format!("strategy file missing: {}", bat_path.display());
-            logs::append("tests", &format!("{config}: {e}"));
-            emit(
-                app,
-                json!({ "kind": "config-done", "config": config, "ok": 0, "fail": 0, "error": e }),
-            );
-            continue;
-        }
-
-        // Spawn the engine exe directly (CREATE_NO_WINDOW) — same path the UI
-        // uses, so GameFilter/%LUA% come from the bat parser, not `start /min`.
-        // Zapret2 keeps cwd at the engine root (Flowseal `cd /d "%~dp0"`).
-        let cwd = match engine {
-            crate::zapret::engine::Engine::Zapret2 => engine.root_dir(),
-            crate::zapret::engine::Engine::Zapret1 => engine.bin_dir(),
+        let spawned = {
+            let _guard = crate::zapret::process::lock_lifecycle();
+            if let Err(error) = crate::zapret::process::stop_our_install_locked(&state) {
+                Err(format!("{config}: {error}"))
+            } else if !bat_path.is_file() {
+                Err(format!("strategy file missing: {}", bat_path.display()))
+            } else {
+                let cwd = match engine {
+                    crate::zapret::engine::Engine::Zapret2 => engine.root_dir(),
+                    crate::zapret::engine::Engine::Zapret1 => engine.bin_dir(),
+                };
+                match strategy::winws_args(config).map_err(std::io::Error::other) {
+                    Ok(args) => crate::util::hidden_command(&engine.exe_path().to_string_lossy())
+                        .args(&args)
+                        .current_dir(&cwd)
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .map_err(|error| format!("{} start failed: {error}", engine.exe_name())),
+                    Err(error) => Err(format!("{} start failed: {error}", engine.exe_name())),
+                }
+            }
         };
-        let child = match strategy::winws_args(config) {
-            Ok(args) => crate::util::hidden_command(&engine.exe_path().to_string_lossy())
-                .args(&args)
-                .current_dir(&cwd)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn(),
-            Err(e) => Err(std::io::Error::other(e)),
-        };
-        let mut child = match child {
-            Ok(c) => c,
-            Err(e) => {
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(message) => {
+                logs::append("tests", &message);
                 emit(
                     app,
-                    json!({ "kind": "config-done", "config": config, "ok": 0, "fail": 0, "error": format!("{} start failed: {e}", engine.exe_name()) }),
+                    json!({ "kind": "config-done", "config": config, "ok": 0, "fail": 0, "error": message }),
                 );
                 continue;
             }
         };
 
-        // Wait until the active engine process is actually up (PS Wait-WinwsReady).
-        let ready = wait_engine_ready(std::time::Duration::from_secs(5)).await;
+        // Ready means this child is still alive, not some other winws.
+        let ready = wait_child_alive(&mut child, std::time::Duration::from_secs(5)).await;
         if !ready {
+            let status = child.try_wait().ok().flatten();
             let _ = child.kill();
             let _ = child.wait();
-            crate::zapret::process::force_kill_engine_exes();
-            let e = format!("{} process not found after start", engine.exe_name());
+            let e = match status {
+                Some(status) => format!("{} exited during startup ({status})", engine.exe_name()),
+                None => format!("{} did not stay running after start", engine.exe_name()),
+            };
             logs::append("tests", &format!("{config}: {e}"));
             emit(
                 app,
@@ -750,6 +755,7 @@ async fn run_tests_inner(
 
         let mut ok_count = 0usize;
         let mut fail_count = 0usize;
+        let mut child_died = false;
 
         // Each probe logs and emits its result the moment it finishes, so the
         // UI updates live instead of after the whole config completes.
@@ -771,6 +777,10 @@ async fn run_tests_inner(
         let outcomes: Vec<TargetOutcome> = if mode == "service" {
             let mut all = Vec::new();
             for chunk in service_jobs.chunks(MAX_PARALLEL) {
+                if !child_still_running(&mut child) {
+                    child_died = true;
+                    break;
+                }
                 let futures = chunk.iter().map(|(service, target)| {
                     let config = config.clone();
                     let app = app.clone();
@@ -788,6 +798,10 @@ async fn run_tests_inner(
         } else if mode == "dpi" {
             let mut all = Vec::new();
             for chunk in dpi_targets.chunks(MAX_PARALLEL) {
+                if !child_still_running(&mut child) {
+                    child_died = true;
+                    break;
+                }
                 let futures = chunk.iter().map(|t| {
                     let config = config.clone();
                     let t = t.clone();
@@ -805,6 +819,10 @@ async fn run_tests_inner(
         } else {
             let mut all = Vec::new();
             for chunk in standard_targets.chunks(MAX_PARALLEL) {
+                if !child_still_running(&mut child) {
+                    child_died = true;
+                    break;
+                }
                 let futures = chunk.iter().map(|t| {
                     let config = config.clone();
                     let t = t.clone();
@@ -829,8 +847,19 @@ async fn run_tests_inner(
 
         let _ = child.kill();
         let _ = child.wait();
-        crate::zapret::process::force_kill_engine_exes();
-        crate::zapret::process::wait_for_engine_exes_exit(std::time::Duration::from_secs(4));
+        {
+            let _guard = crate::zapret::process::lock_lifecycle();
+            let _ = crate::zapret::process::stop_our_install_locked(&state);
+        }
+        if child_died {
+            let message = format!("{config}: test process exited, measurements stopped");
+            logs::append("tests", &message);
+            emit(
+                app,
+                json!({ "kind": "config-done", "config": config, "ok": ok_count, "fail": fail_count, "error": message }),
+            );
+            continue;
+        }
 
         // Per-service tally for the comparison table (quick service tests only).
         let mut groups: std::collections::BTreeMap<String, (usize, usize)> =
@@ -872,7 +901,7 @@ async fn run_tests_inner(
 
     // Restore the strategy that was running before the tests.
     if let Some(bat) = was_running_strategy {
-        let _ = crate::zapret::process::start_strategy(&state, &bat);
+        let _ = crate::zapret::process::start_strategy_for(&state, engine, &bat);
     }
 
     if cancelled {

@@ -3,9 +3,11 @@ import { useTranslation } from "react-i18next";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "../lib/api";
 import { installAppUpdate, type AppUpdateProgress } from "../lib/appUpdate";
+import { componentLabel } from "../lib/engine";
 import { errText } from "../lib/errors";
 import { toast } from "../lib/toast";
 import { useStore } from "../lib/store";
+import type { UpdatableComponent } from "../lib/types";
 import { Button, ConfirmModal, Modal, Spinner } from "./ui";
 
 export function UpdatesModal() {
@@ -16,14 +18,13 @@ export function UpdatesModal() {
     dataUpdates,
     appUpdate,
     dismissUpdatesModal,
-    refreshComponents,
-    refreshStrategies,
+    installComponent,
     checkUpdates,
   } = useStore();
-  const [installing, setInstalling] = useState<string | null>(null);
+  const installing = useStore((s) => s.installingComponent);
   const [appInstalling, setAppInstalling] = useState<AppUpdateProgress | null>(null);
   const [dataInstalling, setDataInstalling] = useState<"ipset" | "hosts" | null>(null);
-  const [confirm, setConfirm] = useState<"zapret" | "zapret2" | "tgproxy" | null>(null);
+  const [confirm, setConfirm] = useState<UpdatableComponent | null>(null);
 
   const available = updates?.filter((u) => u.updateAvailable) ?? [];
   const appAvailable = !!appUpdate?.updateAvailable;
@@ -54,18 +55,14 @@ export function UpdatesModal() {
     }
   }
 
-  async function install(component: "zapret" | "zapret2" | "tgproxy") {
+  async function install(component: UpdatableComponent) {
     setConfirm(null);
-    setInstalling(component);
     try {
-      await api.installComponent(component);
-      await Promise.all([refreshComponents(), refreshStrategies()]);
+      await installComponent(component);
       await checkUpdates();
       toast(t("setup.done"), "ok");
     } catch (e) {
       toast(errText(t, e), "fail");
-    } finally {
-      setInstalling(null);
     }
   }
 
@@ -163,13 +160,7 @@ export function UpdatesModal() {
         {available.map((u) => (
           <div key={u.component} className="flex items-center justify-between gap-4 py-3">
             <div>
-              <div className="text-sm font-medium text-fg">
-                {u.component === "zapret"
-                  ? "Zapret"
-                  : u.component === "zapret2"
-                    ? "Zapret 2"
-                    : "Telegram Proxy"}
-              </div>
+              <div className="text-sm font-medium text-fg">{componentLabel(t, u.component)}</div>
               <div className="text-[13px]">
                 {u.installed ?? "—"} → <span className="font-medium text-fg">{u.latest}</span>
                 {u.releaseUrl && (

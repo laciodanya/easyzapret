@@ -210,10 +210,10 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 crate::logs::append("app", "tray: toggle WARP");
                 let state = app.state::<AppState>();
                 if crate::warp::quick_status().connected {
-                    let _ = crate::warp::warp_disconnect(state);
+                    let _ = crate::warp::disconnect_with_state(&state);
                 } else {
                     // Silently ignored if Zapret is not running (WARP requires it).
-                    let _ = crate::warp::warp_connect(state);
+                    let _ = crate::warp::connect_with_state(&state);
                 }
                 update_tray_now(app);
             }

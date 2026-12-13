@@ -42,9 +42,13 @@ struct TrustedComponentAsset {
     name: &'static str,
     size: u64,
     sha256: &'static str,
+    /// Whether the update check offers this component. A frozen component is
+    /// still installed and reinstalled from its pin, by hand.
+    update_check: bool,
 }
 
 const TRUSTED_COMPONENT_ASSETS: &[TrustedComponentAsset] = &[
+    // Legacy engine: frozen on the last 1.x release, never offered as an update.
     TrustedComponentAsset {
         component: "zapret",
         repo: ZAPRET_REPO,
@@ -52,6 +56,7 @@ const TRUSTED_COMPONENT_ASSETS: &[TrustedComponentAsset] = &[
         name: "zapret-discord-youtube-1.10.4.zip",
         size: 1_518_649,
         sha256: "291af673bd0238506f9548e0e94ca0abf244000f4c9a06960544fb01c5f97b34",
+        update_check: false,
     },
     TrustedComponentAsset {
         component: "zapret2",
@@ -60,6 +65,7 @@ const TRUSTED_COMPONENT_ASSETS: &[TrustedComponentAsset] = &[
         name: "zapret-discord-youtube-2.0.0-rc2.zip",
         size: 1_795_181,
         sha256: "fcb3588a679413db96793e731cea8762bdd509e9991949dee552732b4228e3cc",
+        update_check: true,
     },
     TrustedComponentAsset {
         component: "tgproxy",
@@ -68,6 +74,7 @@ const TRUSTED_COMPONENT_ASSETS: &[TrustedComponentAsset] = &[
         name: "TgWsProxy_windows.exe",
         size: 21_805_650,
         sha256: "454205cbcf76f333934108d893b58a528373bce8096624e27f0b6dc16eea660f",
+        update_check: true,
     },
 ];
 
@@ -712,6 +719,7 @@ fn schedule_staged_cleanup(path: std::path::PathBuf) {
 }
 
 async fn install_zapret(app: &AppHandle) -> Result<String, String> {
+    let first_install = !crate::zapret::engine::Engine::Zapret1.is_installed();
     let previous_version = settings::load().zapret_version;
     let trusted = trusted_component("zapret")?;
     let release = fetch_release_by_tag(trusted.repo, trusted.tag).await?;
@@ -767,6 +775,17 @@ async fn install_zapret(app: &AppHandle) -> Result<String, String> {
         remove_temporary(&staging);
         remove_temporary(&backup_dir);
         return Err(format!("failed to prepare user files for update: {e}"));
+    }
+    // A first install of the legacy tree starts from the lists the user
+    // already keeps for zapret2. A reinstall keeps its own files as they are:
+    // a flag file that is absent there means "off" and must stay off.
+    if first_install {
+        if let Err(e) = seed_user_files(&staging, &paths::zapret2_dir()) {
+            remove_temporary(&archive);
+            remove_temporary(&staging);
+            remove_temporary(&backup_dir);
+            return Err(format!("failed to seed zapret lists from zapret2: {e}"));
+        }
     }
     unblock_files(&staging);
 
@@ -825,12 +844,14 @@ async fn install_zapret(app: &AppHandle) -> Result<String, String> {
     }
 
     // Create the *-user.txt lists the release does not ship (service.bat does
-    // this on launch); winws fails to start without them.
-    let commit_result = crate::zapret::strategy::ensure_user_lists()
-        .map_err(|e| format!("failed to create zapret user lists: {e}"))
-        .and_then(|_| {
-            settings::update(|s| s.zapret_version = Some(release.tag_name.clone())).map(|_| ())
-        });
+    // this on launch); winws fails to start without them. This tree is
+    // zapret1's whichever engine is active.
+    let commit_result =
+        crate::zapret::strategy::ensure_user_lists_for(crate::zapret::engine::Engine::Zapret1)
+            .map_err(|e| format!("failed to create zapret user lists: {e}"))
+            .and_then(|_| {
+                settings::update(|s| s.zapret_version = Some(release.tag_name.clone())).map(|_| ())
+            });
     if let Err(e) = commit_result {
         let rollback = rollback_zapret_swap(&old_tree);
         let state = app.state::<crate::AppState>();
@@ -901,13 +922,15 @@ async fn install_zapret(app: &AppHandle) -> Result<String, String> {
     Ok(release.tag_name)
 }
 
-fn seed_zapret2_user_files_from_v1(staging: &Path) -> Result<(), String> {
+/// Copies the user files `staging` does not have yet from the other engine's
+/// tree, so a first install starts from the lists the user already keeps.
+fn seed_user_files(staging: &Path, other_tree: &Path) -> Result<(), String> {
     for rel in ZAPRET_USER_FILES {
         let dst = staging.join(rel);
         if dst.exists() {
             continue;
         }
-        let src = paths::zapret_dir().join(rel);
+        let src = other_tree.join(rel);
         if !src.is_file() {
             continue;
         }
@@ -983,7 +1006,17 @@ fn rollback_zapret2_swap(backup: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Public install entry used by the engine switch when zapret2 is missing.
+/// Install entry used by the engine switch when the legacy tree is missing.
+/// Always the pinned 1.10.4.
+pub async fn install_zapret1(app: AppHandle) -> Result<String, String> {
+    let _install_guard = INSTALL_LOCK
+        .try_lock()
+        .map_err(|_| "another component installation is already running".to_string())?;
+    paths::ensure_dirs().map_err(|e| e.to_string())?;
+    install_zapret(&app).await
+}
+
+/// Install entry used by the engine switch when zapret2 is missing.
 pub async fn install_zapret2(app: AppHandle) -> Result<String, String> {
     let _install_guard = INSTALL_LOCK
         .try_lock()
@@ -993,6 +1026,7 @@ pub async fn install_zapret2(app: AppHandle) -> Result<String, String> {
 }
 
 async fn install_zapret2_inner(app: &AppHandle) -> Result<String, String> {
+    let first_install = !crate::zapret::engine::Engine::Zapret2.is_installed();
     let previous_version = settings::load().zapret2_version;
     let trusted = trusted_component("zapret2")?;
     let release = fetch_release_by_tag(trusted.repo, trusted.tag).await?;
@@ -1051,11 +1085,16 @@ async fn install_zapret2_inner(app: &AppHandle) -> Result<String, String> {
         remove_temporary(&backup_dir);
         return Err(format!("failed to prepare zapret2 user files: {e}"));
     }
-    if let Err(e) = seed_zapret2_user_files_from_v1(&staging) {
-        remove_temporary(&archive);
-        remove_temporary(&staging);
-        remove_temporary(&backup_dir);
-        return Err(format!("failed to seed zapret2 lists from zapret1: {e}"));
+    // Only a first install starts from the zapret1 lists. An update keeps the
+    // zapret2 files as they are: a flag file that is absent there means "off"
+    // and must not come back from the legacy tree.
+    if first_install {
+        if let Err(e) = seed_user_files(&staging, &paths::zapret_dir()) {
+            remove_temporary(&archive);
+            remove_temporary(&staging);
+            remove_temporary(&backup_dir);
+            return Err(format!("failed to seed zapret2 lists from zapret1: {e}"));
+        }
     }
     unblock_files(&staging);
 
@@ -1332,14 +1371,21 @@ pub fn get_components_state() -> ComponentsState {
     }
 }
 
+/// Components the update check reports on. The legacy zapret1 tree is frozen
+/// on its pin and is left out.
+fn update_checked_assets() -> impl Iterator<Item = &'static TrustedComponentAsset> {
+    TRUSTED_COMPONENT_ASSETS
+        .iter()
+        .filter(|asset| asset.update_check)
+}
+
 #[tauri::command]
 pub async fn check_updates() -> Vec<UpdateStatus> {
     let s = settings::load();
     let mut out = Vec::new();
     logs::append("app", "checking trusted component updates");
-    for trusted in TRUSTED_COMPONENT_ASSETS {
+    for trusted in update_checked_assets() {
         let installed = match trusted.component {
-            "zapret" => installed_zapret_version(),
             "zapret2" => installed_zapret2_version(),
             "tgproxy" => s.tg_version.clone(),
             _ => None,
@@ -1454,6 +1500,43 @@ mod tests {
         assert!(is_update_available(&Some("1.9.9a".into()), "1.10.4"));
         assert!(!is_update_available(&Some("0.7.0".into()), "v0.6.0"));
         assert!(!is_update_available(&None, "1.9.9a"));
+    }
+
+    #[test]
+    fn update_check_leaves_the_frozen_legacy_engine_out() {
+        let checked: Vec<&str> = update_checked_assets()
+            .map(|asset| asset.component)
+            .collect();
+        assert_eq!(checked, ["zapret2", "tgproxy"]);
+
+        // The pin itself stays, for a manual install or reinstall.
+        let legacy = trusted_component("zapret").unwrap();
+        assert_eq!(legacy.tag, "1.10.4");
+        assert!(!legacy.update_check);
+    }
+
+    #[test]
+    fn first_install_is_seeded_from_the_other_tree_without_overwriting() {
+        let root = test_directory("seed");
+        let other = root.join("other");
+        let staging = root.join("staging");
+        std::fs::create_dir_all(other.join("lists")).unwrap();
+        std::fs::create_dir_all(staging.join("lists")).unwrap();
+        std::fs::write(other.join("lists/list-general-user.txt"), "mine.example\n").unwrap();
+        std::fs::write(other.join("lists/ipset-all.txt"), "198.51.100.0/24\n").unwrap();
+        std::fs::write(staging.join("lists/ipset-all.txt"), "shipped\n").unwrap();
+
+        seed_user_files(&staging, &other).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(staging.join("lists/list-general-user.txt")).unwrap(),
+            "mine.example\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(staging.join("lists/ipset-all.txt")).unwrap(),
+            "shipped\n"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

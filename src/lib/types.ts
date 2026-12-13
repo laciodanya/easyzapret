@@ -40,12 +40,17 @@ export interface AutostartState {
   loginEntryPresent: boolean;
 }
 
+/** `zapret2` is the main engine, `zapret1` the legacy fallback pinned to 1.10.4. */
 export type ZapretEngine = "zapret1" | "zapret2";
+
+/** Installable components. `zapret` is the legacy zapret1 tree. */
+export type ComponentId = "zapret" | "zapret2" | "tgproxy";
 
 export interface Settings {
   language: "ru" | "en" | null;
   theme: "light" | "dark" | "system";
   engine: ZapretEngine;
+  /** Strategy of the legacy zapret1 tree. */
   selectedStrategy: string | null;
   selectedStrategyZapret2: string | null;
   zapretVersion: string | null;
@@ -55,7 +60,19 @@ export interface Settings {
   autopilot: AutopilotSettings;
   autostart: AutostartSettings;
   lastSeenChangelogVersion: string | null;
-  zapret2TourSeen: boolean;
+  /** The one-time forced move to zapret2 has finished. */
+  zapret2MigrationDone: boolean;
+  /** That move took this install off zapret1. */
+  migratedFromZapret1: boolean;
+  /** The mandatory tour about the new engine was completed. */
+  onboardingV2Seen: boolean;
+}
+
+export type MigrationPhase = "pending" | "running" | "done" | "failed";
+
+export interface EngineMigrationStatus {
+  phase: MigrationPhase;
+  error: string | null;
 }
 
 /** Result of importing a shareable EasyZapret config JSON. */
@@ -134,7 +151,10 @@ export interface EngineSwitchResult {
   engine: ZapretEngine;
   installed: boolean;
   serviceReinstalled: boolean;
-  showTour: boolean;
+  /** A strategy that ran as a plain process is running again on the new engine. */
+  restarted: boolean;
+  /** Why that restart did not happen; the switch itself still succeeded. */
+  restartError: string | null;
   settings: Settings;
 }
 
@@ -175,6 +195,13 @@ export interface WarpStatus {
   detail: string | null;
 }
 
+export interface WarpResetResult {
+  wasConnected: boolean;
+  reconnected: boolean;
+  /** WARP was connected, but Zapret is off, so it stayed disconnected. */
+  needsZapret: boolean;
+}
+
 export interface FullStatus {
   zapret: ZapretStatus;
   tg: TgStatus;
@@ -195,8 +222,11 @@ export interface ActiveFakesStatus {
   gameCurrent: string | null;
 }
 
+/** The update check never reports the legacy tree: it is frozen on its pin. */
+export type UpdatableComponent = Exclude<ComponentId, "zapret">;
+
 export interface UpdateStatus {
-  component: "zapret" | "zapret2" | "tgproxy";
+  component: UpdatableComponent;
   installed: string | null;
   latest: string | null;
   updateAvailable: boolean;

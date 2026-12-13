@@ -61,7 +61,7 @@ export default {
     ms: "{{value}} ms",
   },
   errors: {
-    already_running: "winws.exe is already running (possibly outside the app). Stop it and try again.",
+    already_running: "Zapret is already running (possibly outside the app). Stop it and try again.",
     service_running: "The zapret service is already running. Remove the service on the Service tab first to run a strategy manually.",
     not_installed: "The component is not installed. Download it in Settings or on the home screen.",
     no_backup: "No list backup found. Run “Update IPSet list” first.",
@@ -76,65 +76,110 @@ export default {
     no_services: "Pick at least one service to test.",
     no_configs: "There are no strategies to test. Install zapret in Settings.",
     unknown_engine: "Unknown Zapret engine.",
-    zapret1_not_installed: "Zapret 1 is not installed. Download it in Settings.",
-    zapret2_not_installed: "Zapret 2 did not install. Check the network and try again.",
+    zapret1_not_installed: "The legacy Zapret did not install. Check the network and try again.",
+    zapret2_not_installed: "Zapret did not install. Check the network and try again.",
+    engine_migration_running: "The move to the new Zapret is already running.",
     zapret_tests_running: "Wait for the strategy test to finish first.",
     files_busy: "Zapret files are being replaced. Wait until the update finishes.",
     generic: "An error occurred: {{message}}",
     initFailed: "Could not load settings. Try restarting the app.",
   },
   engine: {
-    beta: "Beta",
-    toggleLabel: "Zapret 2",
-    homeTitle2: "Zapret 2",
-    name1: "Zapret 1",
-    name2: "Zapret 2 (beta)",
     activeEngine: "Engine",
-    switchedTo2: "Switched to Zapret 2",
-    switchedTo1: "Back on Zapret 1",
-    confirmTo2Title: "Turn on Zapret 2?",
-    confirmTo2Action: "Enable beta",
-    confirmTo2Body1:
-      "Zapret 2 is bol-van’s new engine: DPI bypass logic lives in Lua instead of inside winws. Flowseal already moved its build to it.",
-    confirmTo2Body2:
-      "Worth trying when old strategies stop helping, or when you want the newer ones (including YouTube WS).",
-    confirmTo2Body3:
-      "Zapret 1 stays on disk. You can’t run both at once — there’s one WinDivert driver. We’ll stop everything before switching.",
-    confirmTo2BodyDownload: "The first enable downloads about 2 MB from GitHub.",
-    confirmTo2BodyInstalled: "Zapret 2 is already installed beside v1 — we’ll just flip the active engine.",
-    confirmTo1Title: "Switch back to Zapret 1?",
-    confirmTo1Action: "Switch back",
-    confirmTo1Body1: "We’ll stop the current bypass and bring back the familiar Zapret 1.",
-    confirmTo1Body2: "The Zapret 2 folder stays on disk — you can enable the beta again anytime.",
-    serviceNote:
-      "Zapret 2 {{version}} is active: winws2.exe and the lua folder. The Windows service name is still zapret, but it points at the new engine.",
+    mainName: "Zapret",
+    legacyName: "Legacy Zapret",
+    legacySwitch: "Legacy",
+    legacySwitchOff: "Turn on the legacy Zapret {{version}}",
+    legacySwitchOn: "Go back to the new Zapret",
+    switchBusy:
+      "The engine cannot be changed during a start, a test, an update or an autopilot check",
+    legacyBadge: "Legacy engine {{version}}",
+    legacyNote:
+      "The legacy Zapret {{version}} on winws.exe is running. It gets no updates. Go back to the new one with the Legacy switch in the title bar.",
+    switchedToLegacy: "Legacy Zapret {{version}} is on",
+    switchedToMain: "The new Zapret is on",
+    restartFailed: "The engine was switched, but the bypass did not start: {{message}}",
+    confirmLegacyTitle: "Turn on the legacy Zapret?",
+    confirmLegacyAction: "Turn on legacy",
+    confirmLegacyBody1:
+      "The legacy engine is Zapret {{version}} on winws.exe. It helps when something stops opening with the new one.",
+    confirmLegacyBody2: "The legacy engine keeps its own strategy and lists. It gets no updates.",
+    confirmLegacyDownload:
+      "It is not on disk — version {{version}} will be downloaded from FlowSeal's GitHub, about 1.5 MB.",
+    confirmSwitchBody:
+      "EasyZapret stops the bypass, then changes the engine and the Windows service. If the bypass was on, it starts again.",
+    confirmMainTitle: "Go back to the new Zapret?",
+    confirmMainAction: "Go back to new",
+    confirmMainBody: "The legacy Zapret stays on disk — the same switch turns it on again.",
+    confirmMainDownload:
+      "The new engine is not on disk — it will be downloaded from FlowSeal's GitHub, about 2 MB.",
   },
-  zapret2Tour: {
-    progress: "{{current}} of {{total}}",
+  migration: {
+    runningTitle: "Moving you to the new Zapret",
+    runningBody:
+      "EasyZapret moved to Zapret 2.0. The new engine is being downloaded and turned on — this usually takes under a minute.",
+    switching: "Switching the engine…",
+    failedTitle: "Could not move to the new Zapret",
+    failedBody: "You are still on the legacy Zapret {{version}}, and it works as before.",
+    retryHint: "You can also retry later: Settings → Components.",
+    retry: "Retry",
+    stayOnLegacy: "Stay on legacy",
+  },
+  onboarding: {
+    progress: "Step {{current}} of {{total}}",
     next: "Next",
-    skip: "Skip",
+    back: "Back",
     done: "Got it",
-    step1Title: "Beta next to the old Zapret",
-    step1Body:
-      "This toggle flips the bypass engine.\n\nDefault is Zapret 1 (winws). Zapret 2 is the Flowseal beta on winws2 + Lua. Both trees sit side by side — you can’t run them together because there’s only one WinDivert.",
-    step2Title: "Strategies from the Zapret 2 folder",
-    step2Body:
-      "The strategy list is read from C:\\EasyZapret\\zapret2.\n\nYou’ll see different bats (including YouTube WS / ALT). The Zapret 2 selection is stored separately from Zapret 1, so switching back keeps your old choice.",
-    step3Title: "Service tab",
-    step3Body:
-      "The Windows service is still named zapret, but it points at winws2.\n\nGame Filter, IPSet (none / loaded / any) and list auto-update write into zapret2\\utils and zapret2\\lists — not the old folder. After an engine switch the toggles reload from the active tree.",
-    step4Title: "Tests tab",
-    step4Body:
-      "Strategy tests launch the active engine’s bats the same way Flowseal’s utility does (cmd /c from the zapret2 root).\n\nAfter switching to Zapret 2, run the tests again — Zapret 1 results don’t carry over.",
-    step5Title: "Lists tab",
-    step5Body:
-      "Editable list-*-user.txt and ipset files live in C:\\EasyZapret\\zapret2\\lists.\n\nOn first beta install, user lists are copied from Zapret 1 as a starting point — edits stay independent after that.",
-    step6Title: "Autopilot",
-    step6Body:
-      "Autopilot also follows the active engine and its strategies.\n\nIf it used to run on Zapret 1, open Autopilot after switching and confirm the selected strategies exist under zapret2.",
-    step7Title: "How to go back to Zapret 1",
-    step7Body:
-      "Turn off Zapret 2 on Home — Zapret 1 comes back, and the zapret2 folder stays on disk.\n\nYou can enable the beta again anytime without reinstalling.",
+    engine: {
+      title: "Zapret now runs on 2.0",
+      body: "EasyZapret moved to the new Zapret core — the one FlowSeal's build runs on now. The previous Zapret 1 stays as a fallback.",
+      was: "before",
+      now: "now",
+    },
+    lua: {
+      title: "Bypass rules live in Lua",
+      body: "The bypass logic used to be compiled into winws.exe. Now Lua scripts describe it, so new techniques arrive without replacing the core. The strategy set is different: if something stops opening, pick a strategy on the Tests tab.",
+      core: "Core",
+      rules: "Bypass rules",
+      rulesValue: "Lua scripts",
+      strategies: "Strategies in the set",
+    },
+    moved: {
+      title: "You have already been moved",
+      body: "When this version started, EasyZapret switched the engine for you. Nothing needs setting up again: the Windows service, startup and autopilot already work with the new Zapret.",
+      titleAlready: "You are already on the new engine",
+      bodyAlready:
+        "There is nothing to switch. The Windows service, startup and autopilot work with the new Zapret.",
+      strategy: "Strategy",
+      lists: "Domain and IP lists",
+      listsValue: "copied from the legacy engine",
+      legacy: "Legacy Zapret {{version}}",
+      legacyKept: "kept on disk",
+      legacyOnDemand: "downloaded when turned on",
+    },
+    legacy: {
+      title: "The legacy Zapret turns on here",
+      body: "The switch is in the title bar, left of the config key. Turn it on if something stops opening with the new engine: EasyZapret stops the bypass, changes the engine and starts the bypass again.",
+      off: "Off",
+      offValue: "the new Zapret runs",
+      on: "On",
+      onValue: "legacy {{version}} runs",
+    },
+    updates: {
+      title: "Only the new one gets updates",
+      body: "The new Zapret is updated together with FlowSeal's build — the app offers the update itself. The legacy one is frozen at {{version}}: you can reinstall it in Settings, but there will be no new versions.",
+      live: "gets updates",
+      frozen: "no updates",
+    },
+    rest: {
+      title: "Everything else works as before",
+      body: "WARP, the Windows service and startup work with whichever engine is on.",
+      warp: "connects while Zapret is running",
+      service: "Windows service",
+      serviceValue: "zapret, on the active engine",
+      versions: "Versions and reinstall",
+      versionsValue: "Settings → Components",
+    },
   },
   updates: {
     check: "Check for updates",
@@ -273,25 +318,25 @@ export default {
     title: "What's new in {{version}}",
     gotIt: "Got it",
     items: {
-      reliability: {
-        title: "More reliable autopilot state",
-        text: "Autopilot state is written atomically, so strategies that worked on a network survive a failed write. Mutex poison no longer takes down the whole app.",
+      engine: {
+        title: "Zapret 2.0 is the main engine",
+        text: "The app moved to the new core with bypass rules written in Lua. The first launch of this version moves you to it automatically.",
       },
-      notifications: {
-        title: "Tray notifications",
-        text: "When the window is minimized, autopilot posts a Windows notification for strategy switches, degraded services and new networks.",
+      legacy: {
+        title: "The legacy Zapret is one switch away",
+        text: "The Legacy switch in the title bar brings back Zapret 1.10.4. If it is not on disk, it is downloaded for you.",
       },
-      settings: {
-        title: "Config key",
-        text: "Title-bar key icon next to updates — copy or paste a short EZ-… code (≤25 chars), like a CS crosshair share.",
+      components: {
+        title: "Both engines in Settings",
+        text: "Components shows the versions of the new and the legacy Zapret, and either can be reinstalled.",
+      },
+      updates: {
+        title: "Updates for the new one only",
+        text: "The update check follows the new Zapret and Telegram Proxy. The legacy one is frozen at 1.10.4.",
       },
       warp: {
-        title: "ExitLag and GearUP conflicts",
-        text: "The Service tab detects ExitLag, GearUP and similar tools and can close them with one button.",
-      },
-      deps: {
-        title: "Dependencies and releases",
-        text: "Dependencies and GitHub Actions were updated. Release notes are now taken from CHANGELOG.md.",
+        title: "WARP connects more reliably",
+        text: "The client is found on a non-system drive too, the connect on startup is retried, and when WARP does not answer in time the app says what to check.",
       },
     },
   },
@@ -328,7 +373,7 @@ export default {
     windivert: "WinDivert service",
     windivertSys: "WinDivert64.sys file",
     sysMissing: "Not found! Probably removed by antivirus. Reinstall zapret and add the folder to exclusions.",
-    bypassRunning: "winws.exe process",
+    bypassRunning: "{{exe}} process",
     serviceBlock: "Windows service",
     install: "Install service",
     installDesc: "Adds the selected strategy to startup as the “zapret” Windows service.",
@@ -514,6 +559,12 @@ export default {
     resetConfirmText:
       "The current registration will be deleted and created again. WARP will briefly disconnect. Continue?",
     resetDone: "WARP keys reset",
+    resetNeedsZapret: "Keys reset. WARP stayed off: start Zapret and connect it again.",
+    resetNotReconnected: "Keys reset, but WARP did not reconnect. Turn it on manually.",
+    connectTimeout:
+      "WARP did not connect within 40 seconds. Check that Zapret is running, then try WARP + DoH mode or reset the keys.",
+    disconnectTimeout:
+      "WARP did not disconnect within 40 seconds. The status updates by itself once the client answers.",
     needZapret:
       "Start Zapret first to turn WARP on. Once connected, WARP can stay on by itself.",
     dependencyNote:
@@ -585,6 +636,10 @@ export default {
     upToDate: "up to date",
     notChecked: "not checked",
     reinstall: "Reinstall",
+    engineActive: "active",
+    legacyFrozen: "pinned to {{version}}, no updates",
+    legacyOnDemand:
+      "Fallback engine, version {{version}}. It is downloaded when you turn on Legacy in the title bar.",
     openRelease: "Release page",
     secureDns: "Secure DNS",
     secureDnsText:
@@ -613,7 +668,7 @@ export default {
       "Updates are installed from within the app via GitHub laciodanya/easyzapret. If auto-update fails, download the installer manually from the release page.",
     updateConfirmTitle: "Component update",
     updateConfirmZapret:
-      "Zapret will be stopped before updating: winws.exe, the zapret service and the WinDivert driver are shut down because the files are in use. The previous state is restored afterwards. Continue?",
+      "Zapret will be stopped before updating: the bypass process, the zapret service and the WinDivert driver are shut down because the files are in use. The previous state is restored afterwards. Continue?",
     updateConfirmTg:
       "Telegram Proxy will be stopped before updating (TgWsProxy is closed). You can start it again afterwards. Continue?",
     updateContinue: "Stop and update",

@@ -37,6 +37,8 @@ pub struct AppState {
     /// Whether the user wants WARP connected. Used to auto-disconnect WARP when
     /// Zapret stops, since WARP is only allowed to run alongside Zapret.
     pub warp_active: AtomicBool,
+    /// Progress of the one-time forced move to zapret2.
+    pub engine_migration: Mutex<zapret::engine::EngineMigration>,
 }
 
 impl Default for AppState {
@@ -49,6 +51,7 @@ impl Default for AppState {
             autopilot_busy: AtomicBool::new(false),
             tray: Mutex::new(None),
             warp_active: AtomicBool::new(false),
+            engine_migration: Mutex::new(zapret::engine::EngineMigration::default()),
         }
     }
 }
@@ -328,6 +331,11 @@ pub fn run() {
             autostart::maybe_hide_on_start(app.handle());
             let boot_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
+                // Installs coming from 0.6.3 or older move to zapret2 before
+                // anything is started, so autostart launches the new engine.
+                // A failure is logged and kept for the UI; the boot sequence
+                // then runs on the engine that is still active.
+                let _ = zapret::engine::run_zapret2_migration(&boot_app).await;
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 autostart::run_boot_sequence(boot_app).await;
             });
@@ -360,7 +368,9 @@ pub fn run() {
             updates::check_app_update,
             zapret::strategy::list_strategies,
             zapret::engine::set_zapret_engine,
-            zapret::engine::dismiss_zapret2_tour,
+            zapret::engine::get_engine_migration,
+            zapret::engine::retry_engine_migration,
+            zapret::engine::complete_onboarding,
             zapret::process::start_zapret,
             zapret::process::stop_zapret,
             zapret::service::zapret_status,

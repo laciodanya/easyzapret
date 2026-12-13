@@ -1,17 +1,19 @@
-//! Active zapret engine selection (zapret1 / winws vs zapret2 / winws2).
+//! Active zapret engine. zapret2 (winws2 + Lua) is the main engine; zapret1
+//! (winws, pinned to 1.10.4) stays on disk as the legacy fallback.
 
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::{logs, paths, settings, AppState};
+use crate::{logs, paths, settings, util, AppState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum Engine {
-    #[default]
     Zapret1,
+    #[default]
     Zapret2,
 }
 
@@ -100,7 +102,11 @@ pub struct EngineSwitchResult {
     pub engine: Engine,
     pub installed: bool,
     pub service_reinstalled: bool,
-    pub show_tour: bool,
+    /// A strategy that ran as a plain process before the switch is running
+    /// again on the new engine.
+    pub restarted: bool,
+    /// Why that restart did not happen. The switch itself still succeeded.
+    pub restart_error: Option<String>,
     pub settings: settings::Settings,
 }
 
@@ -111,42 +117,69 @@ pub fn teardown_both_engines(state: &AppState) -> Result<(), String> {
     super::service::release_for_engine_switch(state)
 }
 
-#[tauri::command]
-pub async fn set_zapret_engine(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    engine: String,
-) -> Result<EngineSwitchResult, String> {
-    let target = Engine::parse(&engine).ok_or_else(|| "unknown_engine".to_string())?;
-
+fn reject_while_busy(state: &AppState) -> Result<(), String> {
     if state.tests_running.load(Ordering::SeqCst) {
         return Err("zapret_tests_running".into());
     }
     if state.files_busy.load(Ordering::SeqCst) {
         return Err("files_busy".into());
     }
+    Ok(())
+}
+
+/// What was running before the switch, captured while it is still running.
+struct PreviousRun {
+    engine: Engine,
+    /// `Some(running)` when our zapret service is registered.
+    service: Option<bool>,
+    service_strategy: Option<String>,
+    /// Strategy the previous engine was using: the service's, else the
+    /// selected one. Its namesake is the first choice on the new engine.
+    strategy: Option<String>,
+    /// A strategy started as a plain process, without the service.
+    manual: bool,
+}
+
+/// Makes `target` the active engine: stops whatever is running, repoints the
+/// zapret service and starts the bypass again if it was on.
+///
+/// A missing tree is downloaded first, while the previous engine still runs,
+/// so a failed download leaves the user exactly where they were.
+pub async fn switch_engine(app: &AppHandle, target: Engine) -> Result<EngineSwitchResult, String> {
+    let state = app.state::<AppState>();
+
+    reject_while_busy(&state)?;
     if state.autopilot_busy.load(Ordering::SeqCst) {
         return Err("autopilot_busy".into());
     }
 
-    let previous = active();
+    let previous_engine = active();
     // Decide before teardown. A foreign zapret service is left alone, and a
     // failure here does not stop the engine that is still running.
-    let service_was_running = super::service::prepare_managed_service_switch()?;
-    let previous_strategy_for_service = if service_was_running.is_some() {
+    let service = super::service::prepare_managed_service_switch()?;
+    let service_strategy = if service.is_some() {
         super::service::service_strategy()
             .map(|name| format!("{name}.bat"))
-            .or_else(|| selected_strategy(previous))
+            .or_else(|| selected_strategy(previous_engine))
     } else {
         None
     };
+    let previous = PreviousRun {
+        engine: previous_engine,
+        service,
+        strategy: service_strategy
+            .clone()
+            .or_else(|| selected_strategy(previous_engine)),
+        service_strategy,
+        manual: service.is_none() && !super::process::our_processes(previous_engine).is_empty(),
+    };
 
-    // Install before teardown so a failed download does not leave the user
-    // with both engines stopped and the toggle still on Zapret 1.
-    if target == Engine::Zapret2 && !target.is_installed() {
-        crate::updates::install_zapret2(app.clone()).await?;
+    if !target.is_installed() {
+        match target {
+            Engine::Zapret1 => crate::updates::install_zapret1(app.clone()).await?,
+            Engine::Zapret2 => crate::updates::install_zapret2(app.clone()).await?,
+        };
     }
-
     if !target.is_installed() {
         return Err(match target {
             Engine::Zapret1 => "zapret1_not_installed".into(),
@@ -154,66 +187,62 @@ pub async fn set_zapret_engine(
         });
     }
 
+    // Everything below is synchronous: the lifecycle lock is not held across
+    // an await.
+    apply_engine_switch(&state, target, &previous)
+}
+
+/// Strategy for the engine being switched to, out of the bats in its tree:
+/// its own selection if that file is still there, else the namesake of what
+/// the previous engine used (FlowSeal keeps the same names in both builds),
+/// else general.bat, else the first one.
+fn pick_strategy(
+    own: Option<&str>,
+    previous: Option<&str>,
+    available: &[String],
+) -> Option<String> {
+    let on_disk = |name: &str| {
+        available
+            .iter()
+            .find(|bat| bat.eq_ignore_ascii_case(name))
+            .cloned()
+    };
+    own.and_then(on_disk)
+        .or_else(|| previous.and_then(on_disk))
+        .or_else(|| on_disk("general.bat"))
+        .or_else(|| available.first().cloned())
+}
+
+fn apply_engine_switch(
+    state: &AppState,
+    target: Engine,
+    previous: &PreviousRun,
+) -> Result<EngineSwitchResult, String> {
     let _lifecycle = super::process::lock_lifecycle();
-    if state.tests_running.load(Ordering::SeqCst) {
-        return Err("zapret_tests_running".into());
-    }
-    if state.files_busy.load(Ordering::SeqCst) {
-        return Err("files_busy".into());
-    }
-    {
-        let owned = state.inner();
-        teardown_both_engines(owned)?;
-    }
+    reject_while_busy(state)?;
+    teardown_both_engines(state)?;
 
-    // Prefer an existing per-engine strategy; otherwise pick general.bat / first.
-    let fallback_bat = previous_strategy_for_service
-        .clone()
-        .filter(|name| target.root_dir().join(name).is_file())
-        .or_else(|| {
-            super::strategy::list_strategies_for(target)
-                .ok()
-                .and_then(|list| {
-                    list.iter()
-                        .find(|s| s.eq_ignore_ascii_case("general.bat"))
-                        .cloned()
-                        .or_else(|| list.into_iter().next())
-                })
-        });
+    let available = super::strategy::list_strategies_for(target).unwrap_or_default();
+    let target_bat = pick_strategy(
+        selected_strategy(target).as_deref(),
+        previous.strategy.as_deref(),
+        &available,
+    );
 
-    let fallback_ready = fallback_bat.clone();
-    if let Some(was_running) = service_was_running {
-        let bat = match selected_strategy(target)
-            .filter(|name| target.root_dir().join(name).is_file())
-            .or(fallback_ready)
-        {
-            Some(bat) => bat,
-            None => {
-                restore_previous_service(
-                    previous,
-                    previous_strategy_for_service.as_deref(),
-                    was_running,
-                );
-                return Err("no strategy file to configure the zapret service".into());
-            }
+    if let Some(was_running) = previous.service {
+        let Some(bat) = target_bat.as_deref() else {
+            restore_previous_service(previous, was_running);
+            return Err("no strategy file to configure the zapret service".into());
         };
-        if let Err(e) = super::service::configure_zapret_service_for(target, &bat, false) {
-            restore_previous_service(
-                previous,
-                previous_strategy_for_service.as_deref(),
-                was_running,
-            );
+        if let Err(e) = super::service::configure_zapret_service_for(target, bat, false) {
+            restore_previous_service(previous, was_running);
             return Err(format!("failed to update the zapret service: {e}"));
         }
         if was_running {
             match super::service::start_installed_service_for(target) {
-                Ok(pid) => super::process::remember_service_launch(&state, target, &bat, pid),
+                Ok(pid) => super::process::remember_service_launch(state, target, bat, pid),
                 Err(e) => {
-                    restore_previous_service(
-                        previous,
-                        previous_strategy_for_service.as_deref(),
-                        true,
-                    );
+                    restore_previous_service(previous, true);
                     return Err(format!(
                         "failed to start the zapret service after the engine switch: {e}"
                     ));
@@ -222,45 +251,61 @@ pub async fn set_zapret_engine(
         }
     }
 
-    let mut show_tour = false;
     let next_settings = match settings::update(|s| {
         s.engine = target;
-        if target == Engine::Zapret2 && !s.zapret2_tour_seen {
-            show_tour = true;
+        // Reaching zapret2 by any road completes the one-time migration.
+        if target == Engine::Zapret2 && !s.zapret2_migration_done {
+            s.zapret2_migration_done = true;
+            s.migrated_from_zapret1 = true;
         }
-        let has_strategy = match target {
-            Engine::Zapret1 => s.selected_strategy.is_some(),
-            Engine::Zapret2 => s.selected_strategy_zapret2.is_some(),
-        };
-        if !has_strategy {
-            if let Some(bat) = &fallback_bat {
-                match target {
-                    Engine::Zapret1 => s.selected_strategy = Some(bat.clone()),
-                    Engine::Zapret2 => s.selected_strategy_zapret2 = Some(bat.clone()),
-                }
+        // Unchanged when the engine's own selection is still on disk;
+        // otherwise this records the strategy that was picked for it above.
+        if let Some(bat) = &target_bat {
+            match target {
+                Engine::Zapret1 => s.selected_strategy = Some(bat.clone()),
+                Engine::Zapret2 => s.selected_strategy_zapret2 = Some(bat.clone()),
             }
         }
     }) {
         Ok(settings) => settings,
         Err(e) => {
-            if let Some(was_running) = service_was_running {
-                restore_previous_service(
-                    previous,
-                    previous_strategy_for_service.as_deref(),
-                    was_running,
-                );
+            if let Some(was_running) = previous.service {
+                restore_previous_service(previous, was_running);
             }
             return Err(e);
         }
     };
 
-    let service_reinstalled = service_was_running.is_some();
+    // The engine is switched from here on. A strategy that ran as a plain
+    // process comes back on the new engine; if it does not start, the user
+    // still ends up on `target` and sees why the bypass is off.
+    let mut restarted = false;
+    let mut restart_error = None;
+    if previous.manual {
+        match target_bat.as_deref() {
+            Some(bat) => match super::process::start_strategy_locked(state, target, bat) {
+                Ok(()) => restarted = true,
+                Err(e) => restart_error = Some(e),
+            },
+            None => restart_error = Some("no strategy file to start".to_string()),
+        }
+        if let Some(error) = &restart_error {
+            logs::warn(
+                "zapret",
+                &format!(
+                    "engine switched to {}, but the strategy did not start again: {error}",
+                    target.as_str()
+                ),
+            );
+        }
+    }
 
+    let service_reinstalled = previous.service.is_some();
     logs::append(
         "zapret",
         &format!(
-            "Engine switched {} → {} (service_reinstalled={service_reinstalled})",
-            previous.as_str(),
+            "Engine switched {} → {} (service_reinstalled={service_reinstalled}, restarted={restarted})",
+            previous.engine.as_str(),
             target.as_str()
         ),
     );
@@ -269,20 +314,27 @@ pub async fn set_zapret_engine(
         engine: target,
         installed: true,
         service_reinstalled,
-        show_tour,
+        restarted,
+        restart_error,
         settings: next_settings,
     })
 }
 
-fn restore_previous_service(previous: Engine, strategy: Option<&str>, was_running: bool) {
-    let Some(strategy) = strategy.filter(|name| previous.root_dir().join(name).is_file()) else {
+fn restore_previous_service(previous: &PreviousRun, was_running: bool) {
+    let Some(strategy) = previous
+        .service_strategy
+        .as_deref()
+        .filter(|name| previous.engine.root_dir().join(name).is_file())
+    else {
         logs::error(
             "zapret",
             "could not restore the previous zapret service: strategy file is missing",
         );
         return;
     };
-    if let Err(e) = super::service::configure_zapret_service_for(previous, strategy, was_running) {
+    if let Err(e) =
+        super::service::configure_zapret_service_for(previous.engine, strategy, was_running)
+    {
         logs::error(
             "zapret",
             &format!("failed to restore the previous zapret service: {e}"),
@@ -291,6 +343,214 @@ fn restore_previous_service(previous: Engine, strategy: Option<&str>, was_runnin
 }
 
 #[tauri::command]
-pub fn dismiss_zapret2_tour() -> Result<settings::Settings, String> {
-    settings::update(|s| s.zapret2_tour_seen = true)
+pub async fn set_zapret_engine(
+    app: AppHandle,
+    engine: String,
+) -> Result<EngineSwitchResult, String> {
+    let target = Engine::parse(&engine).ok_or_else(|| "unknown_engine".to_string())?;
+    switch_engine(&app, target).await
+}
+
+/// Where the one-time forced move to zapret2 stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MigrationPhase {
+    /// The boot task has not started it yet.
+    Pending,
+    Running,
+    Done,
+    /// The install is still on zapret1; `error` says why.
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineMigrationStatus {
+    pub phase: MigrationPhase,
+    pub error: Option<String>,
+}
+
+/// In-memory progress of the migration. The outcome itself is the
+/// `zapret2_migration_done` flag in settings.
+#[derive(Debug, Default)]
+pub struct EngineMigration {
+    running: bool,
+    error: Option<String>,
+}
+
+pub fn migration_status(state: &AppState) -> EngineMigrationStatus {
+    if settings::load().zapret2_migration_done {
+        return EngineMigrationStatus {
+            phase: MigrationPhase::Done,
+            error: None,
+        };
+    }
+    let migration = util::lock_mutex(&state.engine_migration);
+    let phase = if migration.running {
+        MigrationPhase::Running
+    } else if migration.error.is_some() {
+        MigrationPhase::Failed
+    } else {
+        MigrationPhase::Pending
+    };
+    EngineMigrationStatus {
+        phase,
+        error: migration.error.clone(),
+    }
+}
+
+fn emit_migration_status(app: &AppHandle, state: &AppState) {
+    let _ = app.emit("engine-migration", migration_status(state));
+}
+
+/// The migration usually runs seconds after logon, when the network may not
+/// be up yet. A download that fails right away is tried again; a failure that
+/// took long (a stalled connection) or happened after the download is final.
+async fn switch_to_zapret2_with_retry(app: &AppHandle) -> Result<settings::Settings, String> {
+    const ATTEMPTS: u32 = 3;
+    const QUICK_FAILURE: Duration = Duration::from_secs(20);
+
+    let mut attempt = 1;
+    loop {
+        let started = Instant::now();
+        let error = match switch_engine(app, Engine::Zapret2).await {
+            Ok(switched) => return Ok(switched.settings),
+            Err(error) => error,
+        };
+        let download_failed = !Engine::Zapret2.is_installed();
+        if attempt >= ATTEMPTS || !download_failed || started.elapsed() > QUICK_FAILURE {
+            return Err(error);
+        }
+        logs::warn(
+            "zapret",
+            &format!("zapret2 download failed (attempt {attempt}/{ATTEMPTS}), retrying: {error}"),
+        );
+        tokio::time::sleep(Duration::from_secs(5 * u64::from(attempt))).await;
+        attempt += 1;
+    }
+}
+
+/// Moves an install that updated from 0.6.3 or older onto zapret2, once.
+/// Runs on app start and again when the user retries from Settings. On
+/// failure the install stays on zapret1 and the error is kept for the UI.
+pub async fn run_zapret2_migration(app: &AppHandle) -> Result<settings::Settings, String> {
+    let state = app.state::<AppState>();
+    let current = settings::load();
+    if current.zapret2_migration_done {
+        return Ok(current);
+    }
+    {
+        let mut migration = util::lock_mutex(&state.engine_migration);
+        if migration.running {
+            return Err("engine_migration_running".into());
+        }
+        migration.running = true;
+        migration.error = None;
+    }
+    emit_migration_status(app, &state);
+    logs::append(
+        "zapret",
+        &format!(
+            "Migrating to zapret2 (active engine: {})",
+            current.engine.as_str()
+        ),
+    );
+
+    let result = match current.engine {
+        Engine::Zapret1 => switch_to_zapret2_with_retry(app).await,
+        // Already there (the 0.6.3 beta): nothing to move, only record it.
+        Engine::Zapret2 => settings::update(|s| {
+            s.zapret2_migration_done = true;
+            s.migrated_from_zapret1 = false;
+        }),
+    };
+
+    {
+        let mut migration = util::lock_mutex(&state.engine_migration);
+        migration.running = false;
+        migration.error = result.as_ref().err().cloned();
+    }
+    match &result {
+        Ok(_) => logs::append("zapret", "Migration to zapret2 finished"),
+        Err(error) => logs::error(
+            "zapret",
+            &format!("migration to zapret2 failed, staying on zapret1: {error}"),
+        ),
+    }
+    emit_migration_status(app, &state);
+    result
+}
+
+#[tauri::command]
+pub fn get_engine_migration(state: State<'_, AppState>) -> EngineMigrationStatus {
+    migration_status(&state)
+}
+
+#[tauri::command]
+pub async fn retry_engine_migration(app: AppHandle) -> Result<settings::Settings, String> {
+    run_zapret2_migration(&app).await
+}
+
+/// The user reached the last step of the mandatory tour. This is the only
+/// place that marks it seen, together with this version's changelog.
+#[tauri::command]
+pub fn complete_onboarding(app: AppHandle) -> Result<settings::Settings, String> {
+    let version = app.package_info().version.to_string();
+    settings::update(|s| {
+        s.onboarding_v2_seen = true;
+        s.last_seen_changelog_version = Some(version);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bats(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    #[test]
+    fn switching_keeps_the_engines_own_strategy_when_it_is_still_on_disk() {
+        let available = bats(&["general.bat", "general (ALT).bat", "general (ALT5).bat"]);
+        assert_eq!(
+            pick_strategy(
+                Some("general (ALT).bat"),
+                Some("general (ALT5).bat"),
+                &available
+            )
+            .as_deref(),
+            Some("general (ALT).bat")
+        );
+    }
+
+    #[test]
+    fn first_switch_takes_the_namesake_of_the_previous_engines_strategy() {
+        let available = bats(&["general.bat", "general (ALT).bat", "general (ALT5).bat"]);
+        // Never used this engine before: no selection of its own.
+        assert_eq!(
+            pick_strategy(None, Some("general (ALT5).bat"), &available).as_deref(),
+            Some("general (ALT5).bat")
+        );
+        // A selection whose file is gone counts as none. The name comes back
+        // the way it is spelled on disk.
+        assert_eq!(
+            pick_strategy(Some("removed.bat"), Some("GENERAL (alt5).bat"), &available).as_deref(),
+            Some("general (ALT5).bat")
+        );
+    }
+
+    #[test]
+    fn without_a_namesake_the_switch_falls_back_to_general_then_the_first() {
+        let available = bats(&["general (ALT).bat", "general.bat"]);
+        assert_eq!(
+            pick_strategy(None, Some("general (FAKE TLS AUTO).bat"), &available).as_deref(),
+            Some("general.bat")
+        );
+        assert_eq!(
+            pick_strategy(None, None, &bats(&["custom.bat", "other.bat"])).as_deref(),
+            Some("custom.bat")
+        );
+        assert_eq!(pick_strategy(Some("general.bat"), None, &[]), None);
+    }
 }

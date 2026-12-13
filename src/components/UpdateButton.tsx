@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { componentLabel } from "../lib/engine";
 import { formatClock } from "../lib/format";
 import { usePresence } from "../lib/presence";
 import { useStore } from "../lib/store";
@@ -38,8 +39,7 @@ export function UpdateButton() {
   for (const u of updates ?? []) {
     if (!u.updateAvailable || !u.latest) continue;
     items.push({
-      name:
-        u.component === "zapret" ? "Zapret" : u.component === "zapret2" ? "Zapret 2" : "Telegram Proxy",
+      name: componentLabel(t, u.component),
       detail: `${u.installed ?? "—"} → ${u.latest}`,
     });
   }

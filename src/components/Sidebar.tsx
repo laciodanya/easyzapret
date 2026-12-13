@@ -35,7 +35,6 @@ function NavButton({
   return (
     <button
       type="button"
-      data-tour={`nav-${page}`}
       aria-current={active ? "page" : undefined}
       onClick={() => setPage(page)}
       className={cn(

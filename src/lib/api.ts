@@ -6,9 +6,11 @@ import type {
   DataUpdateStatus,
   AutopilotStatus,
   AutostartState,
+  ComponentId,
   ComponentsState,
   ConfigImportResult,
   DiagItem,
+  EngineMigrationStatus,
   EngineSwitchResult,
   FullStatus,
   ZapretEngine,
@@ -20,6 +22,7 @@ import type {
   TgStatus,
   UpdateStatus,
   UserListFile,
+  WarpResetResult,
   WarpStatus,
   ZapretStatus,
 } from "./types";
@@ -32,6 +35,7 @@ const QUIET_COMMANDS = new Set([
   "get_app_info",
   "get_settings",
   "get_components_state",
+  "get_engine_migration",
   "check_data_updates",
   "get_service_settings",
   "get_active_fakes",
@@ -91,7 +95,7 @@ export const api = {
 
   // components / updates
   getComponentsState: () => call<ComponentsState>("get_components_state"),
-  installComponent: (component: "zapret" | "zapret2" | "tgproxy") =>
+  installComponent: (component: ComponentId) =>
     call<string>("install_component", { component }),
   checkUpdates: () => call<UpdateStatus[]>("check_updates"),
   checkAppUpdate: () => call<AppUpdateStatus>("check_app_update"),
@@ -100,7 +104,11 @@ export const api = {
   listStrategies: () => call<string[]>("list_strategies"),
   setZapretEngine: (engine: ZapretEngine) =>
     call<EngineSwitchResult>("set_zapret_engine", { engine }),
-  dismissZapret2Tour: () => call<Settings>("dismiss_zapret2_tour"),
+  /** Where the one-time forced move to the new engine stands. */
+  getEngineMigration: () => call<EngineMigrationStatus>("get_engine_migration"),
+  retryEngineMigration: () => call<Settings>("retry_engine_migration"),
+  /** Marks the mandatory tour and this version's changelog as seen. */
+  completeOnboarding: () => call<Settings>("complete_onboarding"),
   startZapret: (strategyFile: string) => call<void>("start_zapret", { strategyFile }),
   stopZapret: () => call<void>("stop_zapret"),
   zapretStatus: () => call<ZapretStatus>("zapret_status"),
@@ -140,7 +148,7 @@ export const api = {
   warpDetails: () => call<WarpStatus>("warp_details"),
   warpConnect: () => call<void>("warp_connect"),
   warpDisconnect: () => call<void>("warp_disconnect"),
-  warpResetKeys: () => call<void>("warp_reset_keys"),
+  warpResetKeys: () => call<WarpResetResult>("warp_reset_keys"),
   /** Resolves with the mode warp-cli actually reports after the change. */
   warpSetMode: (mode: "warp" | "doh" | "warp+doh") => call<string>("warp_set_mode", { mode }),
   /** @deprecated conflicts live on Service; kept for older UI. */

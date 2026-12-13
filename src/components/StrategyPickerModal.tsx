@@ -35,7 +35,7 @@ export function StrategyPickerModal({
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const engine = settings?.engine ?? "zapret1";
+  const engine = settings?.engine ?? "zapret2";
   const selected =
     engine === "zapret2" ? settings?.selectedStrategyZapret2 : settings?.selectedStrategy;
   const zapretRunning = !!status?.zapret.running;

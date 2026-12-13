@@ -40,22 +40,48 @@ const STRATEGIES = [
   "general (SIMPLE FAKE ALT).bat",
 ];
 
+const APP_VERSION = "0.6.4";
+const ZAPRET2_PIN = "2.0.0-rc2";
+const LEGACY_PIN = "1.10.4";
+
+/**
+ * What the preview starts as, picked with a query parameter:
+ *   (none)         an install updating from 0.6.3: migration screen, then the tour
+ *   ?migrate=fail  the same, but the migration fails first (Retry succeeds)
+ *   ?fresh         a fresh install: setup dialog, then the tour
+ *   ?legacy        the legacy engine is on, tour already seen
+ *   ?seen          the new engine is on, tour already seen
+ */
+const query = new URLSearchParams(window.location.search);
+const scenario = query.has("seen")
+  ? "seen"
+  : query.has("legacy")
+    ? "legacy"
+    : query.has("fresh")
+      ? "fresh"
+      : "upgrade";
+const upgrading = scenario === "upgrade";
+
 const state = {
-  zapretRunning: true,
+  zapretRunning: scenario !== "fresh",
   tgRunning: false,
   warpConnected: false,
   warpMode: "warp",
   autopilotEnabled: true,
   testsRunning: false,
+  zapretInstalled: scenario !== "fresh",
+  tgInstalled: scenario !== "fresh",
+  migration: { phase: upgrading ? "pending" : "done", error: null as string | null },
+  migrationFailsOnce: query.get("migrate") === "fail",
   settings: {
     language: "ru",
     theme: "system",
-    engine: "zapret1",
+    engine: upgrading || scenario === "legacy" ? "zapret1" : "zapret2",
     selectedStrategy: "general (ALT5).bat",
     selectedStrategyZapret2: "general.bat",
-    zapretVersion: "1.10.4",
-    zapret2Version: null,
-    tgVersion: "1.4.2",
+    zapretVersion: scenario === "fresh" ? null : LEGACY_PIN,
+    zapret2Version: upgrading || scenario === "fresh" ? null : ZAPRET2_PIN,
+    tgVersion: scenario === "fresh" ? null : "1.4.2",
     checkUpdatesOnStart: true,
     autopilot: {
       enabled: true,
@@ -85,10 +111,54 @@ const state = {
       autoStartTg: false,
       startMinimized: false,
     },
-    lastSeenChangelogVersion: "0.6.2",
-    zapret2TourSeen: false,
+    lastSeenChangelogVersion: "0.6.3",
+    zapret2MigrationDone: !upgrading,
+    migratedFromZapret1: scenario === "legacy",
+    onboardingV2Seen: scenario === "seen" || scenario === "legacy",
   } as Record<string, unknown>,
 };
+
+function sleep(ms: number) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+/** Plays the download of a zapret tree the way the backend reports it. */
+async function simulateInstall(component: string) {
+  const total = 1_795_181;
+  for (let step = 1; step <= 6; step += 1) {
+    await sleep(220);
+    emit("install-progress", {
+      component,
+      phase: "downloading",
+      downloaded: Math.round((total * step) / 6),
+      total,
+    });
+  }
+  emit("install-progress", { component, phase: "extracting", downloaded: 0, total: 0 });
+  await sleep(500);
+}
+
+/** The backend's one-time move from the legacy engine to the new one. */
+async function runMigration() {
+  if (state.migration.phase === "running" || state.settings.zapret2MigrationDone) return;
+  state.migration = { phase: "running", error: null };
+  if (state.settings.zapret2Version == null) await simulateInstall("zapret2");
+  if (state.migrationFailsOnce) {
+    state.migrationFailsOnce = false;
+    state.migration = {
+      phase: "failed",
+      error:
+        "network error: error sending request for url (https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/tags/2.0.0-rc2)",
+    };
+    throw new Error(state.migration.error ?? "");
+  }
+  await sleep(700);
+  state.settings.zapret2Version = ZAPRET2_PIN;
+  state.settings.engine = "zapret2";
+  state.settings.zapret2MigrationDone = true;
+  state.settings.migratedFromZapret1 = true;
+  state.migration = { phase: "done", error: null };
+}
 
 const serviceHealth = (id: string, ok: number, total: number, avgMs: number | null, failed: string[] = []) => ({
   id,
@@ -121,7 +191,7 @@ function logText(name: string): string {
 }
 
 const handlers: Record<string, Handler> = {
-  get_app_info: () => ({ version: "0.6.3", dataDir: "C:\\EasyZapret", isAdmin: true, isWindows: true }),
+  get_app_info: () => ({ version: APP_VERSION, dataDir: "C:\\EasyZapret", isAdmin: true, isWindows: true }),
   get_settings: () => state.settings,
   patch_settings: (a) => {
     mergeObject(state.settings, a.patch as Record<string, unknown>);
@@ -133,7 +203,7 @@ const handlers: Record<string, Handler> = {
         format: "easyzapret-config",
         formatVersion: 2,
         exportedAt: new Date().toISOString(),
-        exportedByVersion: "0.6.3",
+        exportedByVersion: APP_VERSION,
         settings: { ...state.settings },
         service: {
           gameFilterMode: "all",
@@ -184,39 +254,74 @@ const handlers: Record<string, Handler> = {
     };
   },
   get_components_state: () => ({
-    zapretInstalled: true,
-    zapretVersion: "1.10.4",
+    zapretInstalled: state.zapretInstalled,
+    zapretVersion: state.zapretInstalled ? LEGACY_PIN : null,
     zapret2Installed: state.settings.zapret2Version != null,
     zapret2Version: state.settings.zapret2Version,
-    tgInstalled: true,
-    tgVersion: "1.4.2",
+    tgInstalled: state.tgInstalled,
+    tgVersion: state.tgInstalled ? "1.4.2" : null,
     dataDir: "C:\\EasyZapret",
   }),
-  set_zapret_engine: (a) => {
-    const engine = a.engine === "zapret2" ? "zapret2" : "zapret1";
-    state.settings.engine = engine;
+  install_component: async (a) => {
+    const component = String(a.component);
+    await simulateInstall(component);
+    if (component === "zapret2") state.settings.zapret2Version = ZAPRET2_PIN;
+    else if (component === "zapret") state.zapretInstalled = true;
+    else state.tgInstalled = true;
+    emit("install-progress", { component, phase: "done", downloaded: 0, total: 0 });
+    return component === "zapret" ? LEGACY_PIN : ZAPRET2_PIN;
+  },
+  set_zapret_engine: async (a) => {
+    const engine = a.engine === "zapret1" ? "zapret1" : "zapret2";
+    // A missing tree is downloaded first, like the backend does.
     if (engine === "zapret2" && state.settings.zapret2Version == null) {
-      state.settings.zapret2Version = "2.0.0-rc2";
+      await simulateInstall("zapret2");
+      state.settings.zapret2Version = ZAPRET2_PIN;
     }
-    state.zapretRunning = false;
-    const showTour = engine === "zapret2" && !state.settings.zapret2TourSeen;
+    if (engine === "zapret1" && !state.zapretInstalled) {
+      await simulateInstall("zapret");
+      state.zapretInstalled = true;
+    }
+    await sleep(600);
+    state.settings.engine = engine;
+    if (engine === "zapret2" && !state.settings.zapret2MigrationDone) {
+      state.settings.zapret2MigrationDone = true;
+      state.settings.migratedFromZapret1 = true;
+      state.migration = { phase: "done", error: null };
+    }
+    // A running bypass comes back on the new engine.
     return {
       engine,
       installed: true,
       serviceReinstalled: false,
-      showTour,
+      restarted: state.zapretRunning,
+      restartError: null,
       settings: { ...state.settings },
     };
   },
-  dismiss_zapret2_tour: () => {
-    state.settings.zapret2TourSeen = true;
+  get_engine_migration: () => {
+    // The backend starts the migration by itself on boot.
+    if (state.migration.phase === "pending") void runMigration().catch(() => {});
+    return { ...state.migration };
+  },
+  retry_engine_migration: async () => {
+    await runMigration();
+    return { ...state.settings };
+  },
+  complete_onboarding: () => {
+    state.settings.onboardingV2Seen = true;
+    state.settings.lastSeenChangelogVersion = APP_VERSION;
     return { ...state.settings };
   },
   list_strategies: () => STRATEGIES,
   get_status: () => ({
     zapret: {
       running: state.zapretRunning,
-      currentStrategy: state.zapretRunning ? state.settings.selectedStrategy : null,
+      currentStrategy: state.zapretRunning
+        ? state.settings.engine === "zapret2"
+          ? state.settings.selectedStrategyZapret2
+          : state.settings.selectedStrategy
+        : null,
       engine: state.settings.engine,
       launchSource: state.zapretRunning ? "manual" : null,
       launchPid: state.zapretRunning ? 4242 : null,
@@ -329,16 +434,21 @@ const handlers: Record<string, Handler> = {
     state.warpMode = a.mode as string;
     return state.warpMode;
   },
-  warp_reset_keys: () => undefined,
+  warp_reset_keys: () => {
+    const wasConnected = state.warpConnected;
+    const reconnected = wasConnected && state.zapretRunning;
+    state.warpConnected = reconnected;
+    return { wasConnected, reconnected, needsZapret: wasConnected && !reconnected };
+  },
   list_conflict_apps: () => ["ExitLag"],
   kill_conflict_apps: () => ["ExitLag"],
   warp_conflict_apps: () => ["ExitLag"],
+  // The legacy engine is frozen on its pin and never appears here.
   check_updates: () => [
-    { component: "zapret", installed: "1.10.4", latest: "1.10.4", updateAvailable: false, releaseUrl: null, error: null },
     {
       component: "zapret2",
       installed: state.settings.zapret2Version,
-      latest: "2.0.0-rc2",
+      latest: ZAPRET2_PIN,
       updateAvailable: false,
       releaseUrl: null,
       error: null,

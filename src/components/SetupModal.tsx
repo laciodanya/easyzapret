@@ -1,25 +1,17 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { api } from "../lib/api";
+import { engineComponent, engineInstalled } from "../lib/engine";
 import { errText } from "../lib/errors";
 import { toast } from "../lib/toast";
 import { useStore } from "../lib/store";
 import { Badge, Button, Modal, Note, Spinner } from "./ui";
-import type { InstallProgress } from "../lib/types";
+import type { ComponentId, InstallProgress } from "../lib/types";
 
 export function SetupModal() {
   const { t } = useTranslation();
-  const {
-    showSetup,
-    components,
-    appInfo,
-    dismissSetup,
-    refreshComponents,
-    refreshStrategies,
-    refreshStatus,
-  } = useStore();
-  const [installing, setInstalling] = useState<string | null>(null);
+  const { showSetup, settings, components, appInfo, dismissSetup, installComponent } = useStore();
+  const installing = useStore((s) => s.installingComponent);
   const [progress, setProgress] = useState<InstallProgress | null>(null);
 
   useEffect(() => {
@@ -32,29 +24,31 @@ export function SetupModal() {
     };
   }, []);
 
-  if (!showSetup || !components) return null;
+  if (!showSetup || !components || !settings) return null;
 
-  async function installOne(component: "zapret" | "tgproxy") {
-    setInstalling(component);
+  // Setup installs the active engine: the new Zapret on a fresh install.
+  const engine = settings.engine;
+  const zapretComponent = engineComponent(engine);
+  const zapretInstalled = engineInstalled(components, engine);
+
+  async function installOne(component: ComponentId) {
     try {
-      await api.installComponent(component);
-      await Promise.all([refreshComponents(), refreshStrategies(), refreshStatus()]);
+      await installComponent(component);
     } catch (e) {
       toast(errText(t, e), "fail");
     } finally {
-      setInstalling(null);
       setProgress(null);
     }
   }
 
   async function installAll() {
-    if (!components!.zapretInstalled) await installOne("zapret");
+    if (!zapretInstalled) await installOne(zapretComponent);
     if (!components!.tgInstalled) await installOne("tgproxy");
     const state = useStore.getState().components;
-    if (state?.zapretInstalled && state?.tgInstalled) dismissSetup();
+    if (engineInstalled(state, engine) && state?.tgInstalled) dismissSetup();
   }
 
-  function row(component: "zapret" | "tgproxy", label: string, installed: boolean) {
+  function row(component: ComponentId, label: string, installed: boolean) {
     const busy = installing === component;
     const pct =
       busy &&
@@ -86,7 +80,7 @@ export function SetupModal() {
     );
   }
 
-  const allDone = components.zapretInstalled && components.tgInstalled;
+  const allDone = zapretInstalled && components.tgInstalled;
   const dir = appInfo?.dataDir ?? "C:\\EasyZapret";
 
   return (
@@ -110,7 +104,7 @@ export function SetupModal() {
     >
       <p className="mb-2">{t("setup.description", { dir })}</p>
       <div className="divide-y divide-line">
-        {row("zapret", t("setup.zapretComponent"), components.zapretInstalled)}
+        {row(zapretComponent, t("setup.zapretComponent"), zapretInstalled)}
         {row("tgproxy", t("setup.tgComponent"), components.tgInstalled)}
       </div>
       <div className="mt-4 space-y-2">

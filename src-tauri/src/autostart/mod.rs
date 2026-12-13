@@ -307,6 +307,29 @@ async fn wait_for_zapret(timeout: Duration) -> bool {
     false
 }
 
+/// Right after logon the WARP service may not answer `warp-cli` yet, so a
+/// refused connect is retried a few times. A missing client or a stopped
+/// Zapret will not fix itself and ends the attempt at once.
+async fn connect_warp_on_boot(state: &AppState) -> Result<(), String> {
+    const ATTEMPTS: u32 = 4;
+    let mut last_error = String::new();
+    for attempt in 1..=ATTEMPTS {
+        match crate::warp::connect_with_state(state) {
+            Ok(()) => return Ok(()),
+            Err(e) if e == "zapret_required" || e == "warp_not_installed" => return Err(e),
+            Err(e) => last_error = e,
+        }
+        if attempt < ATTEMPTS {
+            logs::append(
+                "app",
+                &format!("autostart: WARP not ready (attempt {attempt}/{ATTEMPTS}) — {last_error}"),
+            );
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    }
+    Err(last_error)
+}
+
 /// Runs after the UI has had a moment to paint. Zapret → WARP → Telegram Proxy.
 pub async fn run_boot_sequence(app: AppHandle) {
     let cfg = settings::load().autostart;
@@ -363,7 +386,7 @@ pub async fn run_boot_sequence(app: AppHandle) {
     if wants_warp && crate::warp::is_installed() {
         let state = app.state::<AppState>();
         if crate::warp::zapret_running() && !crate::warp::quick_status().connected {
-            match crate::warp::connect_with_state(&state) {
+            match connect_warp_on_boot(&state).await {
                 Ok(()) => logs::append("app", "autostart: WARP connected"),
                 Err(e) => logs::append("app", &format!("autostart: WARP failed — {e}")),
             }

@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "./api";
 import i18n, { systemLanguage } from "../i18n";
+import { engineInstalled } from "./engine";
 import { toast } from "./toast";
 import { getStatus } from "./status";
 import { createSerialQueue } from "./serialQueue";
@@ -11,12 +12,17 @@ import type {
   AutopilotEvent,
   AutopilotSettings,
   AutostartSettings,
+  ComponentId,
   ComponentsState,
   DataUpdateStatus,
+  EngineMigrationStatus,
+  EngineSwitchResult,
   FullStatus,
+  MigrationPhase,
   ServiceHealth,
   Settings,
   UpdateStatus,
+  ZapretEngine,
 } from "./types";
 
 export type Page =
@@ -39,7 +45,7 @@ export const HOME_SERVICES = ["discord", "youtube", "telegram", "cloudflare"] as
 const enqueueSettingsWrite = createSerialQueue();
 let settingsRevision = 0;
 
-interface AppStore {
+export interface AppStore {
   page: Page;
   zapretTab: ZapretTab;
   ready: boolean;
@@ -57,15 +63,22 @@ interface AppStore {
   showSetup: boolean;
   showUpdatesModal: boolean;
   showWhatsNew: boolean;
-  zapret2TourOpen: boolean;
+  /** Last known state of the one-time move to the new engine. */
+  migration: EngineMigrationStatus | null;
+  /** The user closed the "migration failed" screen and stays on the legacy engine. */
+  migrationErrorDismissed: boolean;
+  /** An engine switch is in flight. */
+  engineSwitching: boolean;
+  /** Zapret is being started or stopped from the home screen. */
+  zapretToggling: boolean;
+  /** Component whose files are being downloaded and swapped. */
+  installingComponent: ComponentId | null;
   serviceHealth: Record<string, ServiceHealth>;
   serviceCheckedAt: Date | null;
   serviceChecking: boolean;
 
   setPage: (page: Page) => void;
   setZapretTab: (tab: ZapretTab) => void;
-  openZapret2Tour: () => void;
-  closeZapret2Tour: () => void;
   init: () => Promise<void>;
   refreshStatus: () => Promise<void>;
   refreshComponents: () => Promise<void>;
@@ -73,6 +86,14 @@ interface AppStore {
   updateSettings: (patch: Partial<Settings>) => Promise<void>;
   updateAutostart: (patch: Partial<AutostartSettings>) => Promise<void>;
   checkUpdates: () => Promise<void>;
+  /** Makes `target` the active engine and reloads everything that depends on it. */
+  switchEngine: (target: ZapretEngine) => Promise<EngineSwitchResult>;
+  /** Downloads and installs a component, then reloads components and strategies. */
+  installComponent: (component: ComponentId) => Promise<void>;
+  retryMigration: () => Promise<void>;
+  dismissMigrationError: () => void;
+  /** The user reached the end of the mandatory tour. */
+  completeOnboarding: () => Promise<void>;
   dismissSetup: () => void;
   openUpdatesModal: () => void;
   dismissUpdatesModal: () => void;
@@ -145,13 +166,153 @@ export function mergeSettings(raw: Settings): Settings {
   }
   return {
     ...raw,
-    engine: raw.engine === "zapret2" ? "zapret2" : "zapret1",
+    engine: raw.engine === "zapret1" ? "zapret1" : "zapret2",
     selectedStrategyZapret2: raw.selectedStrategyZapret2 ?? null,
     zapret2Version: raw.zapret2Version ?? null,
-    zapret2TourSeen: !!raw.zapret2TourSeen,
+    zapret2MigrationDone: !!raw.zapret2MigrationDone,
+    migratedFromZapret1: !!raw.migratedFromZapret1,
+    onboardingV2Seen: !!raw.onboardingV2Seen,
     autopilot: { ...defaultAutopilot(), ...raw.autopilot },
     autostart,
   };
+}
+
+/** Where the one-time move to the new engine stands. The settings flag wins. */
+export function migrationPhase(s: Pick<AppStore, "settings" | "migration">): MigrationPhase {
+  if (s.settings?.zapret2MigrationDone) return "done";
+  return s.migration?.phase ?? "pending";
+}
+
+/** Blocking screen shown while the migration runs or after it failed. */
+export function migrationScreen(s: AppStore): "running" | "failed" | null {
+  if (!s.ready || s.initError || !s.settings) return null;
+  const phase = migrationPhase(s);
+  switch (phase) {
+    case "pending":
+    case "running":
+      return "running";
+    case "failed":
+      return s.migrationErrorDismissed ? null : "failed";
+    case "done":
+      return null;
+    default: {
+      const _exhaustive: never = phase;
+      return _exhaustive;
+    }
+  }
+}
+
+/**
+ * The mandatory tour is due: the install is on the new engine, its files are
+ * on disk, and the user has not finished the tour yet.
+ */
+export function tourDue(s: AppStore): boolean {
+  return (
+    s.ready &&
+    !s.initError &&
+    !s.showSetup &&
+    !!s.settings &&
+    !s.settings.onboardingV2Seen &&
+    s.settings.engine === "zapret2" &&
+    migrationPhase(s) === "done" &&
+    !!s.components?.zapret2Installed
+  );
+}
+
+/** The migration screen or the tour owns the window; other modals wait. */
+export function onboardingBlocking(s: AppStore): boolean {
+  return migrationScreen(s) !== null || tourDue(s);
+}
+
+/**
+ * Something is using the engine files or the bypass right now, so the engine
+ * must not be switched: a switch, a start or stop, an install, a strategy
+ * test, an autopilot check, or the migration itself.
+ */
+export function engineControlsBusy(s: AppStore): boolean {
+  const phase = migrationPhase(s);
+  return (
+    !s.settings ||
+    s.engineSwitching ||
+    s.zapretToggling ||
+    s.installingComponent !== null ||
+    phase === "pending" ||
+    phase === "running" ||
+    !!s.status?.testsRunning ||
+    !!s.status?.autopilot?.checking ||
+    !!s.status?.autopilot?.switching
+  );
+}
+
+function needsSetup(settings: Settings, components: ComponentsState | null): boolean {
+  return !engineInstalled(components, settings.engine) || !components?.tgInstalled;
+}
+
+function migrationSettled(status: EngineMigrationStatus): boolean {
+  return status.phase === "done" || status.phase === "failed";
+}
+
+/** Polls until the boot migration has finished one way or the other. */
+async function waitForMigration(): Promise<EngineMigrationStatus> {
+  for (;;) {
+    try {
+      const status = await api.getEngineMigration();
+      useStore.setState({ migration: status });
+      if (migrationSettled(status)) return status;
+    } catch {
+      /* backend busy */
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 700));
+  }
+}
+
+/** Reloads everything that an engine change replaces. */
+async function reloadEngineState(): Promise<void> {
+  const [rawSettings, components] = await Promise.all([
+    api.getSettings(),
+    api.getComponentsState(),
+  ]);
+  useStore.setState({ settings: mergeSettings(rawSettings), components });
+  await Promise.all([useStore.getState().refreshStrategies(), useStore.getState().refreshStatus()]);
+}
+
+/**
+ * Brings components, strategies and status up to date after a switch or an
+ * install. A failed refresh never turns a finished operation into an error.
+ */
+async function refreshAfterEngineWork(): Promise<void> {
+  const state = useStore.getState();
+  await Promise.all([
+    state.refreshComponents().catch(() => {}),
+    state.refreshStrategies(),
+    state.refreshStatus(),
+  ]);
+}
+
+/** The update check waits its turn while the migration screen or the tour is up. */
+function scheduleStartupUpdateCheck() {
+  const attempt = () => {
+    const state = useStore.getState();
+    if (onboardingBlocking(state)) {
+      window.setTimeout(attempt, 3000);
+      return;
+    }
+    void state.checkUpdates();
+  };
+  window.setTimeout(attempt, 4500);
+}
+
+/** Runs once the engine is known for good: after the migration has settled. */
+function finishStartup() {
+  const { settings, components, appInfo } = useStore.getState();
+  if (!settings || !appInfo) return;
+  useStore.setState({
+    showSetup: needsSetup(settings, components),
+    // The tour covers this release; "what's new" returns with the next one.
+    showWhatsNew:
+      settings.onboardingV2Seen && settings.lastSeenChangelogVersion !== appInfo.version,
+  });
+  if (settings.checkUpdatesOnStart) scheduleStartupUpdateCheck();
 }
 
 /** Strategy field for the currently selected engine. */
@@ -189,51 +350,47 @@ export const useStore = create<AppStore>((set, get) => ({
   showSetup: false,
   showUpdatesModal: false,
   showWhatsNew: false,
-  zapret2TourOpen: false,
+  migration: null,
+  migrationErrorDismissed: false,
+  engineSwitching: false,
+  zapretToggling: false,
+  installingComponent: null,
   serviceHealth: {},
   serviceCheckedAt: null,
   serviceChecking: false,
 
   setPage: (page) => set({ page }),
   setZapretTab: (zapretTab) => set({ zapretTab, page: "zapret" }),
-  openZapret2Tour: () => set({ zapret2TourOpen: true }),
-  closeZapret2Tour: () => {
-    set({ zapret2TourOpen: false, page: "home" });
-    void api.dismissZapret2Tour().then((raw) => {
-      set({ settings: mergeSettings(raw) });
-    });
-  },
 
   init: async () => {
     try {
-      const [appInfo, rawSettings, components] = await Promise.all([
+      const [appInfo, rawSettings, components, migration] = await Promise.all([
         api.getAppInfo(),
         api.getSettings(),
         api.getComponentsState(),
+        api.getEngineMigration(),
       ]);
       const settings = mergeSettings(rawSettings);
       const lang = settings.language ?? systemLanguage();
       if (i18n.language !== lang) await i18n.changeLanguage(lang);
       applyTheme(settings.theme);
 
-      const showWhatsNew = settings.lastSeenChangelogVersion !== appInfo.version;
-
-      set({
-        appInfo,
-        settings,
-        components,
-        showSetup: !components.zapretInstalled || !components.tgInstalled,
-        showWhatsNew,
-        ready: true,
-        initError: false,
-      });
-
+      set({ appInfo, settings, components, migration, ready: true, initError: false });
       void get().refreshStatus();
-      void get().refreshStrategies();
-      if (settings.checkUpdatesOnStart) {
-        // Wait for WhatsNew/setup first; then open the updates modal if needed.
-        window.setTimeout(() => get().checkUpdates().catch(() => {}), 4500);
-      }
+
+      // The backend may still be moving this install to the new engine. The
+      // setup dialog, the tour and the update check wait for the outcome.
+      void (async () => {
+        const waited = !migrationSettled(migration);
+        const outcome = waited ? await waitForMigration() : migration;
+        const stale = outcome.phase === "done" && !get().settings?.zapret2MigrationDone;
+        if (waited || stale) {
+          await reloadEngineState().catch(() => {});
+        } else {
+          void get().refreshStrategies();
+        }
+        finishStartup();
+      })();
     } catch {
       set({ ready: true, initError: true });
     }
@@ -343,6 +500,55 @@ export const useStore = create<AppStore>((set, get) => ({
     } catch {
       set({ updatesCheckedAt: new Date(), updatesError: true });
     }
+  },
+
+  switchEngine: async (target) => {
+    set({ engineSwitching: true });
+    try {
+      const result = await api.setZapretEngine(target);
+      set({ settings: mergeSettings(result.settings) });
+      await refreshAfterEngineWork();
+      return result;
+    } catch (e) {
+      // The switch may have stopped the previous engine or installed the
+      // target before it failed — do not keep showing a stale state.
+      void refreshAfterEngineWork();
+      throw e;
+    } finally {
+      set({ engineSwitching: false });
+    }
+  },
+
+  installComponent: async (component) => {
+    set({ installingComponent: component });
+    try {
+      await api.installComponent(component);
+      await refreshAfterEngineWork();
+    } finally {
+      set({ installingComponent: null });
+    }
+  },
+
+  retryMigration: async () => {
+    set({ migration: { phase: "running", error: null }, migrationErrorDismissed: false });
+    try {
+      const raw = await api.retryEngineMigration();
+      set({ settings: mergeSettings(raw), migration: { phase: "done", error: null } });
+    } catch (e) {
+      const status = await api.getEngineMigration().catch(() => null);
+      set({
+        migration:
+          status && migrationSettled(status) ? status : { phase: "failed", error: String(e) },
+      });
+    }
+    await reloadEngineState().catch(() => {});
+  },
+
+  dismissMigrationError: () => set({ migrationErrorDismissed: true }),
+
+  completeOnboarding: async () => {
+    const raw = await api.completeOnboarding();
+    set({ settings: mergeSettings(raw), showWhatsNew: false, page: "home" });
   },
 
   dismissSetup: () => set({ showSetup: false }),

@@ -233,7 +233,7 @@ export function TestsPage() {
     : runs;
 
   return (
-    <div className="space-y-6" data-tour="tests-panel">
+    <div className="space-y-6">
       <Panel title={t("tests.runTitle")} padded>
         <div className="space-y-5">
           <Field label={t("tests.mode")}>
@@ -364,7 +364,7 @@ export function TestsPage() {
               size="sm"
               variant="primary"
               onClick={() =>
-                void updateSettings(strategyPatchForEngine(settings?.engine ?? "zapret1", best))
+                void updateSettings(strategyPatchForEngine(settings?.engine ?? "zapret2", best))
               }
             >
               {t("tests.useBest")}
@@ -402,7 +402,7 @@ export function TestsPage() {
                 onToggle={() => setExpanded((prev) => ({ ...prev, [run.config]: !prev[run.config] }))}
                 onUse={() =>
                   void updateSettings(
-                    strategyPatchForEngine(settings?.engine ?? "zapret1", run.config),
+                    strategyPatchForEngine(settings?.engine ?? "zapret2", run.config),
                   )
                 }
               />

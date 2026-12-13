@@ -323,6 +323,44 @@ select:focus-visible {
   animation: ez-indeterminate 1.3s ease-in-out infinite;
 }
 
+/* Tour: a step slides in from the side the user is moving towards. */
+@keyframes ez-step-next {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
+@keyframes ez-step-back {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+}
+
+.ez-step[data-dir="next"] {
+  animation: ez-step-next 320ms var(--ease);
+}
+.ez-step[data-dir="back"] {
+  animation: ez-step-back 320ms var(--ease);
+}
+
+/* Tour: one ring leaves the spotlight when it lands on a control. */
+@keyframes ez-spot-ping {
+  from {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.22, 1.9);
+  }
+}
+
+.ez-spot-ping {
+  animation: ez-spot-ping 900ms var(--ease) 260ms 2 backwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

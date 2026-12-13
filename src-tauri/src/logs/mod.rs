@@ -130,13 +130,19 @@ pub fn session_start(app_version: &str) {
         );
         append("app", &format!("system: {}", windows_version()));
         let s = crate::settings::load();
+        let strategy = match s.engine {
+            crate::zapret::engine::Engine::Zapret1 => &s.selected_strategy,
+            crate::zapret::engine::Engine::Zapret2 => &s.selected_strategy_zapret2,
+        };
         append(
             "app",
             &format!(
-                "language: {} · theme: {} · strategy: {} · zapret: {} · tg-ws-proxy: {}",
+                "language: {} · theme: {} · engine: {} · strategy: {} · zapret2: {} · zapret1: {} · tg-ws-proxy: {}",
                 s.language.as_deref().unwrap_or("auto"),
                 s.theme,
-                s.selected_strategy.as_deref().unwrap_or("-"),
+                s.engine.as_str(),
+                strategy.as_deref().unwrap_or("-"),
+                s.zapret2_version.as_deref().unwrap_or("not installed"),
                 s.zapret_version.as_deref().unwrap_or("not installed"),
                 s.tg_version.as_deref().unwrap_or("not installed"),
             ),
@@ -252,17 +258,31 @@ pub fn build_report(app: &AppHandle, lines_per_log: usize) -> String {
     report.push_str(&format!("- Theme: {}\n\n", settings.theme));
 
     report.push_str("## Components\n\n");
+    let engine = settings.engine;
     report.push_str(&format!(
-        "- Zapret: {} (installed: {})\n",
+        "- Active engine: {} (migration to zapret2 done: {})\n",
+        engine.as_str(),
+        settings.zapret2_migration_done
+    ));
+    report.push_str(&format!(
+        "- Zapret (zapret2): {} (installed: {})\n",
+        components.zapret2_version.as_deref().unwrap_or("-"),
+        components.zapret2_installed
+    ));
+    report.push_str(&format!(
+        "- Zapret legacy (zapret1): {} (installed: {})\n",
         components.zapret_version.as_deref().unwrap_or("-"),
         components.zapret_installed
     ));
     report.push_str(&format!(
         "- Selected strategy: {}\n",
-        settings.selected_strategy.as_deref().unwrap_or("-")
+        crate::zapret::engine::selected_strategy(engine)
+            .as_deref()
+            .unwrap_or("-")
     ));
     report.push_str(&format!(
-        "- winws running: {} · service: {} · WinDivert: {}\n",
+        "- {} running: {} · service: {} · WinDivert: {}\n",
+        engine.exe_name(),
         crate::zapret::process::winws_running(),
         service_state.as_deref().unwrap_or("not installed"),
         windivert_state.as_deref().unwrap_or("not installed"),

@@ -8,6 +8,12 @@ use crate::zapret::engine::Engine;
 
 static SETTINGS_IO: Mutex<()> = Mutex::new(());
 
+/// A config file written before the `engine` key existed belongs to an
+/// install that only ever ran zapret1.
+fn legacy_engine() -> Engine {
+    Engine::Zapret1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AutostartSettings {
@@ -101,11 +107,13 @@ pub struct Settings {
     pub language: Option<String>,
     /// "light" | "dark" | "system" (legacy "purple" maps to dark on load)
     pub theme: String,
-    /// Active DPI engine: zapret1 (winws) or zapret2 (winws2 + Lua).
+    /// Active DPI engine: zapret2 (winws2 + Lua) is the main one, zapret1
+    /// (winws, pinned 1.10.4) is the legacy fallback.
+    #[serde(default = "legacy_engine")]
     pub engine: Engine,
-    /// File name of the selected strategy bat, e.g. "general (ALT5).bat"
+    /// Selected strategy bat of the legacy zapret1 tree, e.g. "general (ALT5).bat"
     pub selected_strategy: Option<String>,
-    /// Selected strategy for the zapret2 tree (kept when switching back to v1).
+    /// Selected strategy of the zapret2 tree. Each engine keeps its own.
     pub selected_strategy_zapret2: Option<String>,
     /// Installed release tags, used for update checks (compare to GitHub tag)
     pub zapret_version: Option<String>,
@@ -117,8 +125,16 @@ pub struct Settings {
     pub autostart: AutostartSettings,
     /// Last app version for which the user dismissed the "what's new" modal.
     pub last_seen_changelog_version: Option<String>,
-    /// User finished or skipped the first-run zapret2 coach tour.
-    pub zapret2_tour_seen: bool,
+    /// The one-time forced move to zapret2 (0.6.4) has finished. The key is
+    /// absent in configs written by older versions, which reads as "not yet";
+    /// a fresh install starts on zapret2 and has nothing to migrate.
+    #[serde(default)]
+    pub zapret2_migration_done: bool,
+    /// That migration took this install off zapret1 (changes the tour copy).
+    pub migrated_from_zapret1: bool,
+    /// The user finished the mandatory tour that introduces zapret2 as the
+    /// main engine and shows where the legacy switch lives.
+    pub onboarding_v2_seen: bool,
 }
 
 impl Default for Settings {
@@ -126,7 +142,7 @@ impl Default for Settings {
         Self {
             language: None,
             theme: "system".into(),
-            engine: Engine::Zapret1,
+            engine: Engine::Zapret2,
             selected_strategy: None,
             selected_strategy_zapret2: None,
             zapret_version: None,
@@ -136,10 +152,24 @@ impl Default for Settings {
             autopilot: AutopilotSettings::default(),
             autostart: AutostartSettings::default(),
             last_seen_changelog_version: None,
-            zapret2_tour_seen: false,
+            zapret2_migration_done: true,
+            migrated_from_zapret1: false,
+            onboarding_v2_seen: false,
         }
     }
 }
+
+/// Fields owned by the updater, the engine switch and the onboarding flow.
+/// The UI cannot patch them and a shared config cannot carry them over.
+const PROTECTED_FIELDS: &[&str] = &[
+    "zapretVersion",
+    "zapret2Version",
+    "tgVersion",
+    "engine",
+    "zapret2MigrationDone",
+    "migratedFromZapret1",
+    "onboardingV2Seen",
+];
 
 fn backup_file() -> std::path::PathBuf {
     paths::data_dir().join("config.json.bak")
@@ -266,10 +296,10 @@ pub fn patch_settings(patch: serde_json::Value) -> Result<Settings, String> {
     let patch_object = patch
         .as_object()
         .ok_or_else(|| "settings patch must be an object".to_string())?;
-    for protected in ["zapretVersion", "zapret2Version", "tgVersion", "engine"] {
-        if patch_object.contains_key(protected) {
+    for protected in PROTECTED_FIELDS {
+        if patch_object.contains_key(*protected) {
             return Err(format!(
-                "settings field '{protected}' is managed by the updater"
+                "settings field '{protected}' is managed by the app"
             ));
         }
     }
@@ -309,6 +339,38 @@ mod tests {
         assert_eq!(current["selectedStrategy"], "general.bat");
         assert_eq!(current["autopilot"]["enabled"], true);
         assert_eq!(current["autopilot"]["maxSwitchesPerHour"], 3);
+    }
+
+    #[test]
+    fn config_from_an_older_version_is_a_zapret1_install_awaiting_migration() {
+        // 0.6.2 wrote no engine key at all; 0.6.3 wrote one but no migration flag.
+        let pre_engine: Settings =
+            serde_json::from_value(json!({ "selectedStrategy": "general.bat" })).unwrap();
+        assert_eq!(pre_engine.engine, Engine::Zapret1);
+        assert!(!pre_engine.zapret2_migration_done);
+        assert!(!pre_engine.onboarding_v2_seen);
+
+        let beta_user: Settings =
+            serde_json::from_value(json!({ "engine": "zapret2", "zapret2TourSeen": true }))
+                .unwrap();
+        assert_eq!(beta_user.engine, Engine::Zapret2);
+        assert!(!beta_user.zapret2_migration_done);
+        assert!(!beta_user.onboarding_v2_seen);
+    }
+
+    #[test]
+    fn fresh_install_starts_on_zapret2_with_nothing_to_migrate() {
+        let fresh = Settings::default();
+        assert_eq!(fresh.engine, Engine::Zapret2);
+        assert!(fresh.zapret2_migration_done);
+        assert!(!fresh.migrated_from_zapret1);
+        assert!(!fresh.onboarding_v2_seen);
+
+        // Saved and loaded again, the flags survive.
+        let reloaded: Settings =
+            serde_json::from_value(serde_json::to_value(&fresh).unwrap()).unwrap();
+        assert_eq!(reloaded.engine, Engine::Zapret2);
+        assert!(reloaded.zapret2_migration_done);
     }
 
     #[test]

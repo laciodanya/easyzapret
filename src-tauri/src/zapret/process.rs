@@ -384,8 +384,8 @@ pub fn start_strategy_locked(
     let exe = engine.exe_path();
     if !exe.exists() {
         return Err(match engine {
-            Engine::Zapret1 => "winws.exe not found — install zapret first".into(),
-            Engine::Zapret2 => "winws2.exe not found — enable Zapret 2 beta first".into(),
+            Engine::Zapret1 => "winws.exe not found — install the legacy Zapret first".into(),
+            Engine::Zapret2 => "winws2.exe not found — install Zapret first".into(),
         });
     }
     let bat_path = engine.root_dir().join(bat_name);

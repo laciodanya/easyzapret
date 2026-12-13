@@ -3,10 +3,6 @@ use crate::zapret::engine::{self, Engine};
 /// Creates the user list files winws references but that ship empty/absent in
 /// the release. Mirrors `:load_user_lists` in service.bat — without these,
 /// winws fails with "cannot access ipset file ..." and exits immediately.
-pub fn ensure_user_lists() -> std::io::Result<()> {
-    ensure_user_lists_for(engine::active())
-}
-
 pub fn ensure_user_lists_for(engine: Engine) -> std::io::Result<()> {
     let lists = engine.lists_dir();
     std::fs::create_dir_all(&lists)?;

@@ -2,11 +2,11 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api } from "../lib/api";
 import { installAppUpdate, type AppUpdateProgress } from "../lib/appUpdate";
-import { errText } from "../lib/errors";
+import { componentLabel, engineComponent, LEGACY_VERSION } from "../lib/engine";
+import { errDetail, errText } from "../lib/errors";
 import { toast } from "../lib/toast";
-import { useStore } from "../lib/store";
+import { migrationPhase, useStore } from "../lib/store";
 import {
   Badge,
   Button,
@@ -20,9 +20,11 @@ import {
   Spinner,
   Switch,
 } from "../components/ui";
-import type { InstallProgress, Settings } from "../lib/types";
+import type { ComponentId, InstallProgress, Settings } from "../lib/types";
 
 const REPO_URL = "https://github.com/laciodanya/easyzapret";
+const ZAPRET_SOURCE = "Flowseal/zapret-discord-youtube";
+const TG_SOURCE = "Flowseal/tg-ws-proxy";
 
 function Link({ href, children }: { href: string; children: string }) {
   return (
@@ -47,14 +49,17 @@ export function SettingsPage() {
     updateSettings,
     updateAutostart,
     checkUpdates,
-    refreshComponents,
-    refreshStrategies,
+    installComponent,
+    retryMigration,
   } = useStore();
-  const [installing, setInstalling] = useState<string | null>(null);
+  const installing = useStore((s) => s.installingComponent);
+  const engineSwitching = useStore((s) => s.engineSwitching);
+  const migration = useStore((s) => s.migration);
+  const phase = useStore(migrationPhase);
   const [progress, setProgress] = useState<InstallProgress | null>(null);
   const [checking, setChecking] = useState(false);
   const [appInstalling, setAppInstalling] = useState<AppUpdateProgress | null>(null);
-  const [confirm, setConfirm] = useState<"zapret" | "tgproxy" | null>(null);
+  const [confirm, setConfirm] = useState<ComponentId | null>(null);
 
   useEffect(() => {
     let un: UnlistenFn | null = null;
@@ -64,26 +69,51 @@ export function SettingsPage() {
     };
   }, []);
 
-  function requestInstall(component: "zapret" | "tgproxy") {
-    const alreadyInstalled =
-      component === "zapret" ? components?.zapretInstalled : components?.tgInstalled;
+  function isInstalled(component: ComponentId): boolean {
+    switch (component) {
+      case "zapret2":
+        return !!components?.zapret2Installed;
+      case "zapret":
+        return !!components?.zapretInstalled;
+      case "tgproxy":
+        return !!components?.tgInstalled;
+      default: {
+        const _exhaustive: never = component;
+        return _exhaustive;
+      }
+    }
+  }
+
+  function installedVersion(component: ComponentId): string | null {
+    switch (component) {
+      case "zapret2":
+        return components?.zapret2Version ?? null;
+      case "zapret":
+        return components?.zapretVersion ?? null;
+      case "tgproxy":
+        return components?.tgVersion ?? null;
+      default: {
+        const _exhaustive: never = component;
+        return _exhaustive;
+      }
+    }
+  }
+
+  function requestInstall(component: ComponentId) {
     // Updating/reinstalling an installed component stops the running bypass —
     // warn first. A first-time install has nothing to stop.
-    if (alreadyInstalled) setConfirm(component);
+    if (isInstalled(component)) setConfirm(component);
     else void install(component);
   }
 
-  async function install(component: "zapret" | "tgproxy") {
+  async function install(component: ComponentId) {
     setConfirm(null);
-    setInstalling(component);
     try {
-      await api.installComponent(component);
-      await Promise.all([refreshComponents(), refreshStrategies()]);
+      await installComponent(component);
       toast(t("setup.done"), "ok");
     } catch (e) {
       toast(errText(t, e), "fail");
     } finally {
-      setInstalling(null);
       setProgress(null);
     }
   }
@@ -119,12 +149,14 @@ export function SettingsPage() {
     }
   }
 
-  function componentRow(component: "zapret" | "tgproxy") {
-    const installed = component === "zapret" ? components?.zapretInstalled : components?.tgInstalled;
-    const version = component === "zapret" ? components?.zapretVersion : components?.tgVersion;
-    const upd = updates?.find((u) => u.component === component);
-    const name = component === "zapret" ? "Zapret" : "Telegram Proxy";
-    const source = component === "zapret" ? "Flowseal/zapret-discord-youtube" : "Flowseal/tg-ws-proxy";
+  function componentRow(component: ComponentId) {
+    const installed = isInstalled(component);
+    const version = installedVersion(component);
+    // The legacy engine is frozen on its pin: it is never offered an update.
+    const frozen = component === "zapret";
+    const upd = frozen ? undefined : updates?.find((u) => u.component === component);
+    const source = component === "tgproxy" ? TG_SOURCE : ZAPRET_SOURCE;
+    const active = !!settings && component === engineComponent(settings.engine);
     const busy = installing === component;
     const pct =
       busy &&
@@ -139,16 +171,23 @@ export function SettingsPage() {
         key={component}
         title={
           <span className="flex items-center gap-2">
-            {name}
+            {componentLabel(t, component)}
             {installed ? (
               <Badge tone="ok">{version ?? t("common.installed")}</Badge>
             ) : (
               <Badge tone="off">{t("common.notInstalled")}</Badge>
             )}
+            {active && installed && <Badge tone="info">{t("settings.engineActive")}</Badge>}
           </span>
         }
         description={
-          upd?.updateAvailable ? (
+          frozen ? (
+            installed ? (
+              `${source} · ${t("settings.legacyFrozen", { version: LEGACY_VERSION })}`
+            ) : (
+              t("settings.legacyOnDemand", { version: LEGACY_VERSION })
+            )
+          ) : upd?.updateAvailable ? (
             <span className="text-warn">
               {t("settings.updateAvailable", { version: upd.latest })}
               {upd.releaseUrl && (
@@ -166,8 +205,8 @@ export function SettingsPage() {
         }
       >
         <Button
-          variant={upd?.updateAvailable || !installed ? "primary" : "secondary"}
-          disabled={installing !== null}
+          variant={upd?.updateAvailable || (!installed && !frozen) ? "primary" : "secondary"}
+          disabled={installing !== null || engineSwitching || phase === "running"}
           onClick={() => requestInstall(component)}
         >
           {busy && <Spinner size={14} />}
@@ -266,6 +305,21 @@ export function SettingsPage() {
         <p className="py-3 text-xs text-faint">{t("settings.autostartOrderNote")}</p>
       </Panel>
 
+      {phase === "failed" && (
+        <Note
+          tone="warn"
+          title={t("migration.failedTitle")}
+          action={
+            <Button size="sm" variant="primary" onClick={() => void retryMigration()}>
+              {t("migration.retry")}
+            </Button>
+          }
+        >
+          {t("migration.failedBody", { version: LEGACY_VERSION })}
+          {migration?.error && <div className="mt-1 text-fail">{errDetail(t, migration.error)}</div>}
+        </Note>
+      )}
+
       <Panel
         title={t("settings.components")}
         action={
@@ -274,6 +328,7 @@ export function SettingsPage() {
           </Button>
         }
       >
+        {componentRow("zapret2")}
         {componentRow("zapret")}
         {componentRow("tgproxy")}
         <Row title={t("settings.checkUpdatesOnStart")}>

@@ -5,8 +5,8 @@ import { api } from "../lib/api";
 import { errText } from "../lib/errors";
 import { toast } from "../lib/toast";
 import { useStore } from "../lib/store";
-import { waitForStatus } from "../lib/status";
 import type { WarpStatus } from "../lib/types";
+import { switchWarp, warpOutcomeMessage, zapretGateOpen } from "../lib/warp";
 import {
   Badge,
   Button,
@@ -31,8 +31,7 @@ function asSelectable(mode: string | null | undefined): WarpMode | null {
 
 export function WarpPage() {
   const { t } = useTranslation();
-  const { status, refreshStatus } = useStore();
-  const engine = useStore((s) => s.settings?.engine ?? "zapret1");
+  const { status, settings, refreshStatus } = useStore();
 
   const [details, setDetails] = useState<WarpStatus | null>(null);
   const [action, setAction] = useState<"starting" | "stopping" | null>(null);
@@ -43,7 +42,7 @@ export function WarpPage() {
   const warp = status?.warp;
   const installed = warp?.installed ?? details?.installed ?? false;
   const connected = warp?.connected ?? false;
-  const zapretOn = !!status?.zapret.running && status.zapret.engine === engine;
+  const zapretOn = zapretGateOpen(status, settings);
 
   // What the client actually reports wins; while a change is being applied we show the target.
   const reportedMode = details?.mode ?? null;
@@ -65,23 +64,12 @@ export function WarpPage() {
   }, [loadDetails]);
 
   async function toggle(value: boolean) {
-    if (value && !zapretOn) {
-      toast(t("warp.needZapret"), "fail");
-      return;
-    }
     setAction(value ? "starting" : "stopping");
     try {
-      if (value) await api.warpConnect();
-      else await api.warpDisconnect();
-      const ready = await waitForStatus(
-        (next) => next.warp.connected === value,
-        (next) => useStore.setState({ status: next }),
-        40_000,
-      );
-      if (!ready) toast(t(value ? "home.startTimeout" : "home.stopTimeout"), "info");
+      const outcome = await switchWarp(value);
+      const message = warpOutcomeMessage(t, value, outcome);
+      if (message) toast(message, outcome.kind === "timeout" ? "info" : "fail");
       await loadDetails();
-    } catch (e) {
-      toast(errText(t, e), "fail");
     } finally {
       setAction(null);
     }
@@ -107,9 +95,11 @@ export function WarpPage() {
     setConfirmReset(false);
     setResetting(true);
     try {
-      await api.warpResetKeys();
+      const result = await api.warpResetKeys();
       await Promise.all([refreshStatus(), loadDetails()]);
-      toast(t("warp.resetDone"), "ok");
+      if (result.needsZapret) toast(t("warp.resetNeedsZapret"), "info");
+      else if (result.wasConnected && !result.reconnected) toast(t("warp.resetNotReconnected"), "info");
+      else toast(t("warp.resetDone"), "ok");
     } catch (e) {
       toast(errText(t, e), "fail");
     } finally {
@@ -145,7 +135,7 @@ export function WarpPage() {
               <Switch
                 label={t("warp.connection")}
                 checked={action === "starting" || (action !== "stopping" && connected)}
-                disabled={action !== null || (!connected && !zapretOn)}
+                disabled={action !== null}
                 onChange={(v) => void toggle(v)}
               />
             </Row>

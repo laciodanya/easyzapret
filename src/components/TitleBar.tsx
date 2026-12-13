@@ -1,9 +1,11 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Icon } from "./icons";
 import { Logo } from "./Logo";
+import { onboardingBlocking, useStore } from "../lib/store";
 import { ConfigShareButton } from "./ConfigShareButton";
+import { LegacySwitch } from "./LegacySwitch";
 import { UpdateButton } from "./UpdateButton";
 import { cn } from "./ui";
 
@@ -36,7 +38,14 @@ function WinBtn({
 
 export function TitleBar() {
   const { t } = useTranslation();
+  const blocking = useStore(onboardingBlocking);
   const [maximized, setMaximized] = useState(false);
+  const tools = useRef<HTMLDivElement>(null);
+
+  // Behind a blocking screen only the window buttons stay reachable.
+  useEffect(() => {
+    if (tools.current) tools.current.inert = blocking;
+  }, [blocking]);
 
   useEffect(() => {
     const win = getCurrentWindow();
@@ -69,28 +78,35 @@ export function TitleBar() {
       </div>
 
       <div className="flex h-full items-stretch">
-        <ConfigShareButton />
-        <UpdateButton />
+        <div ref={tools} className="flex h-full items-stretch">
+          <LegacySwitch />
+          <ConfigShareButton />
+          <UpdateButton />
+        </div>
         <span aria-hidden className="my-2.5 mx-1 w-px bg-line" />
-        <WinBtn
-          label={t("window.minimize")}
-          onClick={() => void getCurrentWindow().minimize().catch(() => {})}
-        >
-          <Icon name="minus" size={14} strokeWidth={1.5} />
-        </WinBtn>
-        <WinBtn
-          label={maximized ? t("window.restore") : t("window.maximize")}
-          onClick={() => void getCurrentWindow().toggleMaximize().catch(() => {})}
-        >
-          <Icon name={maximized ? "restore" : "square"} size={13} strokeWidth={1.5} />
-        </WinBtn>
-        <WinBtn
-          label={t("window.close")}
-          danger
-          onClick={() => void getCurrentWindow().hide().catch(() => {})}
-        >
-          <Icon name="x" size={14} strokeWidth={1.5} />
-        </WinBtn>
+        {/* The migration screen and the tour cover the whole window and cannot
+            be dismissed, so the window buttons stay above them. */}
+        <div className={cn("flex h-full items-stretch bg-app", blocking && "relative z-[90]")}>
+          <WinBtn
+            label={t("window.minimize")}
+            onClick={() => void getCurrentWindow().minimize().catch(() => {})}
+          >
+            <Icon name="minus" size={14} strokeWidth={1.5} />
+          </WinBtn>
+          <WinBtn
+            label={maximized ? t("window.restore") : t("window.maximize")}
+            onClick={() => void getCurrentWindow().toggleMaximize().catch(() => {})}
+          >
+            <Icon name={maximized ? "restore" : "square"} size={13} strokeWidth={1.5} />
+          </WinBtn>
+          <WinBtn
+            label={t("window.close")}
+            danger
+            onClick={() => void getCurrentWindow().hide().catch(() => {})}
+          >
+            <Icon name="x" size={14} strokeWidth={1.5} />
+          </WinBtn>
+        </div>
       </div>
     </div>
   );

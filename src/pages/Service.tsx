@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { api } from "../lib/api";
+import { LEGACY_VERSION } from "../lib/engine";
 import { errText } from "../lib/errors";
 import { toast } from "../lib/toast";
 import { activeStrategy, useStore } from "../lib/store";
@@ -72,8 +73,8 @@ function FakeRow({
 export function ServicePage() {
   const { t } = useTranslation();
   const { status, settings, components, refreshStatus, checkUpdates } = useStore();
-  const engine = settings?.engine ?? "zapret1";
-  const zapret2 = engine === "zapret2";
+  const engine = settings?.engine ?? "zapret2";
+  const legacy = engine === "zapret1";
   const [svc, setSvc] = useState<ServiceSettings | null>(null);
   const [fakes, setFakes] = useState<ActiveFakesStatus | null>(null);
   const [discordPick, setDiscordPick] = useState("");
@@ -168,14 +169,8 @@ export function ServicePage() {
     : t("service.diagnosticsDesc");
 
   return (
-    <div className="space-y-6" data-tour="service-panel">
-      {zapret2 && (
-        <Note>
-          {t("engine.serviceNote", {
-            version: components?.zapret2Version ?? "2.0.0-rc2",
-          })}
-        </Note>
-      )}
+    <div className="space-y-6">
+      {legacy && <Note tone="warn">{t("engine.legacyNote", { version: LEGACY_VERSION })}</Note>}
 
       {conflictApps.length > 0 && (
         <Note
@@ -217,11 +212,13 @@ export function ServicePage() {
         }
       >
         <Row title={t("engine.activeEngine")}>
-          <Badge tone={zapret2 ? "warn" : "ok"}>
-            {zapret2 ? t("engine.name2") : t("engine.name1")}
+          <Badge tone={legacy ? "warn" : "ok"}>
+            {legacy
+              ? `${t("engine.legacyName")} ${LEGACY_VERSION}`
+              : [t("engine.mainName"), components?.zapret2Version].filter(Boolean).join(" ")}
           </Badge>
         </Row>
-        <Row title={t("service.bypassRunning")}>
+        <Row title={t("service.bypassRunning", { exe: legacy ? "winws.exe" : "winws2.exe" })}>
           <Badge tone={zapret?.running ? "ok" : "off"}>
             {zapret?.running ? t("common.running") : t("common.stopped")}
           </Badge>

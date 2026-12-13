@@ -6,12 +6,17 @@
 //! stops. We never bundle WARP itself — the user installs the official 1.1.1.1
 //! client and we drive it through `warp-cli`.
 
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::State;
+#[cfg(windows)]
+use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+#[cfg(windows)]
+use winreg::RegKey;
 
 use crate::util::run_capture;
 use crate::{logs, AppState};
@@ -53,24 +58,67 @@ static CLI_CACHE: Mutex<CliCache> = Mutex::new(CliCache {
     checked_at: None,
 });
 
+/// Where the official client puts `warp-cli` under a Program Files root.
 #[cfg_attr(not(windows), allow(dead_code))]
-const WARP_CLI_PATHS: &[&str] = &[
-    "C:\\Program Files\\Cloudflare\\Cloudflare WARP\\warp-cli.exe",
-    "C:\\Program Files (x86)\\Cloudflare\\Cloudflare WARP\\warp-cli.exe",
-];
+const WARP_CLI_RELATIVE: &str = "Cloudflare\\Cloudflare WARP\\warp-cli.exe";
+
+/// Stock roots, tried after the ones Windows reports.
+#[cfg_attr(not(windows), allow(dead_code))]
+const DEFAULT_PROGRAM_FILES: &[&str] = &["C:\\Program Files", "C:\\Program Files (x86)"];
+
+/// Program Files roots as Windows records them in HKLM, so a system that
+/// lives on another drive is found too. The process environment is not
+/// consulted: it is inherited from the unelevated caller.
+#[cfg(windows)]
+fn registry_program_files() -> Vec<String> {
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let Ok(key) =
+        hklm.open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows\CurrentVersion", KEY_READ)
+    else {
+        return Vec::new();
+    };
+    [
+        "ProgramFilesDir",
+        "ProgramW6432Dir",
+        "ProgramFilesDir (x86)",
+    ]
+    .iter()
+    .filter_map(|name| key.get_value::<String, _>(*name).ok())
+    .collect()
+}
+
+/// Every place `warp-cli.exe` may live: the given roots first, then the
+/// stock ones, without duplicates.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn warp_cli_candidates(reported_roots: &[String]) -> Vec<PathBuf> {
+    let mut roots: Vec<&str> = Vec::new();
+    for root in reported_roots
+        .iter()
+        .map(String::as_str)
+        .chain(DEFAULT_PROGRAM_FILES.iter().copied())
+    {
+        let root = root.trim().trim_end_matches(['\\', '/']);
+        if !root.is_empty() && !roots.iter().any(|known| known.eq_ignore_ascii_case(root)) {
+            roots.push(root);
+        }
+    }
+    roots
+        .into_iter()
+        .map(|root| PathBuf::from(format!("{root}\\{WARP_CLI_RELATIVE}")))
+        .collect()
+}
 
 fn detect_warp_cli() -> Option<String> {
     #[cfg(windows)]
     {
-        for p in WARP_CLI_PATHS {
-            if std::path::Path::new(p).exists() {
-                return Some((*p).to_string());
-            }
-        }
         // EasyZapret is always elevated. Falling back to a bare executable
         // name would let an unprivileged user place warp-cli.exe earlier in
-        // PATH and gain administrator code execution.
-        None
+        // PATH and gain administrator code execution, so only absolute paths
+        // under Program Files are accepted.
+        warp_cli_candidates(&registry_program_files())
+            .into_iter()
+            .find(|path| path.is_file())
+            .map(|path| path.to_string_lossy().into_owned())
     }
 
     #[cfg(not(windows))]
@@ -86,14 +134,25 @@ fn detect_warp_cli() -> Option<String> {
     }
 }
 
-/// Resolves the `warp-cli` program, caching the result. A found path is cached
-/// permanently; a miss is re-probed at most every 10s so installing WARP while
-/// the app is open is picked up without a restart.
+/// A cached Windows path must still be a file. Non-Windows dev builds cache a
+/// bare program name resolved through PATH, which is not checked.
+fn cli_still_present(path: &str) -> bool {
+    !cfg!(windows) || std::path::Path::new(path).is_file()
+}
+
+/// Resolves the `warp-cli` program, caching the result. A found path stays
+/// cached while the file exists; a miss is re-probed at most every 10s, so
+/// installing or removing WARP while the app is open is picked up without a
+/// restart.
 fn warp_cli() -> Option<String> {
     {
-        let cache = crate::util::lock_mutex(&CLI_CACHE);
-        if let Some(ref p) = cache.path {
-            return Some(p.clone());
+        let mut cache = crate::util::lock_mutex(&CLI_CACHE);
+        if let Some(path) = cache.path.clone() {
+            if cli_still_present(&path) {
+                return Some(path);
+            }
+            cache.path = None;
+            cache.checked_at = None;
         }
         if let Some(t) = cache.checked_at {
             if t.elapsed() < Duration::from_secs(10) {
@@ -139,10 +198,28 @@ pub fn zapret_running() -> bool {
         || crate::zapret::service::query_service_state("zapret").as_deref() == Some("RUNNING")
 }
 
+/// `warp-cli status` prints `Status update: Connected` followed by optional
+/// detail lines (reason, network health). When that line is present it alone
+/// decides, so a detail line that mentions "disconnected" cannot flip the
+/// result. Clients that print a bare status word are matched on the whole
+/// output.
 fn parse_connected(status_out: &str) -> bool {
-    let low = status_out.to_lowercase();
-    // "disconnected" / "connecting" both contain "connected", so exclude them.
-    low.contains("connected") && !low.contains("disconnected") && !low.contains("connecting")
+    let status_line = status_out.lines().find_map(|line| {
+        line.trim()
+            .to_lowercase()
+            .strip_prefix("status update:")
+            .map(|value| value.trim().to_string())
+    });
+    match status_line {
+        Some(value) => value.starts_with("connected"),
+        None => {
+            let low = status_out.to_lowercase();
+            // "disconnected" / "connecting" both contain "connect", so exclude them.
+            low.contains("connected")
+                && !low.contains("disconnected")
+                && !low.contains("connecting")
+        }
+    }
 }
 
 /// Maps warp-cli's wording ("Warp", "WarpWithDnsOverHttps", "DnsOverHttps",
@@ -215,7 +292,11 @@ pub fn quick_status() -> WarpStatus {
 }
 
 /// Full status with mode and registration — used by the WARP page on demand.
-#[tauri::command]
+///
+/// The WARP commands are `async` so the `warp-cli` calls (a new registration
+/// talks to Cloudflare and can take seconds) run off the main thread and the
+/// window stays responsive.
+#[tauri::command(async)]
 pub fn warp_details() -> WarpStatus {
     let Some(cli) = warp_cli() else {
         return WarpStatus::not_installed();
@@ -236,7 +317,7 @@ pub fn is_installed() -> bool {
     warp_cli().is_some()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn warp_connect(state: State<'_, AppState>) -> Result<(), String> {
     connect_with_state(&state)
 }
@@ -275,8 +356,12 @@ pub fn connect_with_state(state: &AppState) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn warp_disconnect(state: State<'_, AppState>) -> Result<(), String> {
+    disconnect_with_state(&state)
+}
+
+pub fn disconnect_with_state(state: &AppState) -> Result<(), String> {
     let Some(cli) = warp_cli() else {
         return Err("warp_not_installed".into());
     };
@@ -290,10 +375,22 @@ pub fn warp_disconnect(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+/// What happened to the connection across a key reset.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WarpResetResult {
+    /// WARP was connected when the reset started.
+    pub was_connected: bool,
+    /// The reconnect was requested and accepted by the client.
+    pub reconnected: bool,
+    /// WARP was connected, but Zapret is off, so it was left disconnected.
+    pub needs_zapret: bool,
+}
+
 /// Resets encryption keys the same way the official client's "Reset" does:
 /// delete the current registration and create a fresh one (new WireGuard keys).
-#[tauri::command]
-pub fn warp_reset_keys(state: State<'_, AppState>) -> Result<(), String> {
+#[tauri::command(async)]
+pub fn warp_reset_keys(state: State<'_, AppState>) -> Result<WarpResetResult, String> {
     let Some(cli) = warp_cli() else {
         return Err("warp_not_installed".into());
     };
@@ -309,17 +406,35 @@ pub fn warp_reset_keys(state: State<'_, AppState>) -> Result<(), String> {
     }
     logs::append("warp", "WARP encryption keys reset (new registration)");
 
-    // Reconnect only if it was on and Zapret is still up.
-    if was_connected && zapret_running() {
-        let (_, _) = run(&cli, &["connect"], &["connect"]);
-        state.warp_active.store(true, Ordering::SeqCst);
-    } else {
-        state.warp_active.store(false, Ordering::SeqCst);
+    // Reconnect only if it was on and Zapret is still up: a new registration
+    // needs the bypass to reach Cloudflare.
+    let may_reconnect = was_connected && zapret_running();
+    let mut reconnected = false;
+    if may_reconnect {
+        let (ok, out) = run(&cli, &["connect"], &["connect"]);
+        if ok {
+            reconnected = true;
+        } else {
+            logs::error(
+                "warp",
+                &format!("reconnect after key reset failed: {}", out.trim()),
+            );
+        }
+    } else if was_connected {
+        logs::warn(
+            "warp",
+            "keys reset; WARP left disconnected because Zapret is not running",
+        );
     }
-    Ok(())
+    state.warp_active.store(reconnected, Ordering::SeqCst);
+    Ok(WarpResetResult {
+        was_connected,
+        reconnected,
+        needs_zapret: was_connected && !may_reconnect,
+    })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn warp_set_mode(mode: String) -> Result<String, String> {
     let Some(cli) = warp_cli() else {
         return Err("warp_not_installed".into());
@@ -382,6 +497,66 @@ mod tests {
             Some("proxy")
         );
         assert_eq!(normalize_mode(""), None);
+    }
+
+    #[test]
+    fn status_line_alone_decides_whether_warp_is_connected() {
+        assert!(parse_connected(
+            "Status update: Connected\nNetwork: healthy\n"
+        ));
+        assert!(parse_connected("Status update: Connected\r\n"));
+        // A detail line may mention other states without flipping the result.
+        assert!(parse_connected(
+            "Status update: Connected\nReason: recovered after being disconnected\n"
+        ));
+        assert!(!parse_connected(
+            "Status update: Disconnected\nReason: Manual Disconnection\n"
+        ));
+        assert!(!parse_connected(
+            "Status update: Connecting\nReason: Checking for a route to the DNS endpoint\n"
+        ));
+        assert!(!parse_connected(
+            "Status update: Unable to connect. Reason: Registration Missing\n"
+        ));
+        assert!(!parse_connected(
+            "Status update: Disconnected\nReason: Settings Changed. Last connected 5m ago\n"
+        ));
+    }
+
+    #[test]
+    fn bare_status_words_from_older_clients_still_parse() {
+        assert!(parse_connected("Connected\n"));
+        assert!(!parse_connected("Disconnected\n"));
+        assert!(!parse_connected("Connecting\n"));
+        assert!(!parse_connected("Registration missing\n"));
+        assert!(!parse_connected(""));
+    }
+
+    #[test]
+    fn warp_cli_is_looked_up_under_every_program_files_root() {
+        let reported = vec![
+            "D:\\Program Files".to_string(),
+            "D:\\Program Files (x86)\\".to_string(),
+            // The same root in another case is not probed twice.
+            "d:\\program files".to_string(),
+            "  ".to_string(),
+        ];
+        let candidates: Vec<String> = warp_cli_candidates(&reported)
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            candidates,
+            [
+                "D:\\Program Files\\Cloudflare\\Cloudflare WARP\\warp-cli.exe",
+                "D:\\Program Files (x86)\\Cloudflare\\Cloudflare WARP\\warp-cli.exe",
+                "C:\\Program Files\\Cloudflare\\Cloudflare WARP\\warp-cli.exe",
+                "C:\\Program Files (x86)\\Cloudflare\\Cloudflare WARP\\warp-cli.exe",
+            ]
+        );
+
+        // With nothing reported, the stock locations are still probed.
+        assert_eq!(warp_cli_candidates(&[]).len(), 2);
     }
 
     #[test]

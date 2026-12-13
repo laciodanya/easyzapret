@@ -18,6 +18,22 @@ const KEY_MAX_LEN: usize = 25;
 const PASTES_BASE: &str = "https://api.pastes.dev";
 const PASTES_UA: &str = "EasyZapret (github.com/laciodanya/easyzapret)";
 
+/// Settings keys that never travel in a shared config: stripped on export and
+/// ignored on import. `zapret2TourSeen` and `easyzapretExportVersion` only
+/// occur in configs exported by older versions.
+const LOCAL_ONLY_FIELDS: &[&str] = &[
+    "zapretVersion",
+    "zapret2Version",
+    "tgVersion",
+    "engine",
+    "zapret2MigrationDone",
+    "migratedFromZapret1",
+    "onboardingV2Seen",
+    "lastSeenChangelogVersion",
+    "zapret2TourSeen",
+    "easyzapretExportVersion",
+];
+
 const LIST_FILES: &[&str] = &[
     "list-general-user.txt",
     "list-exclude-user.txt",
@@ -95,12 +111,11 @@ fn collect_service() -> ServiceBundle {
 fn settings_for_export(settings: &Settings) -> Result<serde_json::Value, String> {
     let mut value = serde_json::to_value(settings).map_err(|e| e.to_string())?;
     if let Some(object) = value.as_object_mut() {
-        object.remove("zapretVersion");
-        object.remove("zapret2Version");
-        object.remove("tgVersion");
-        // Changelog dismissal / tour progress is personal to this install.
-        object.remove("lastSeenChangelogVersion");
-        object.remove("zapret2TourSeen");
+        // Component versions, the active engine and migration/tour progress
+        // describe this install, not the shared preferences.
+        for local in LOCAL_ONLY_FIELDS {
+            object.remove(*local);
+        }
     }
     Ok(value)
 }
@@ -113,16 +128,8 @@ fn merge_settings_json(
         serde_json::Value::Object(map) => map,
         _ => return Err("config settings must be an object".into()),
     };
-    for protected in [
-        "zapretVersion",
-        "zapret2Version",
-        "tgVersion",
-        "lastSeenChangelogVersion",
-        "zapret2TourSeen",
-        "engine",
-        "easyzapretExportVersion",
-    ] {
-        patch.remove(protected);
+    for local in LOCAL_ONLY_FIELDS {
+        patch.remove(*local);
     }
 
     let mut merged = serde_json::to_value(current).map_err(|e| e.to_string())?;
@@ -450,6 +457,48 @@ mod tests {
         assert_eq!(bundle.format_version, 1);
         assert!(bundle.service.is_none());
         assert_eq!(bundle.settings["theme"], "dark");
+    }
+
+    #[test]
+    fn imported_config_cannot_change_the_engine_or_onboarding_state() {
+        let current = Settings {
+            engine: zapret::engine::Engine::Zapret2,
+            zapret2_migration_done: true,
+            migrated_from_zapret1: true,
+            onboarding_v2_seen: true,
+            zapret2_version: Some("2.0.0-rc2".into()),
+            ..Settings::default()
+        };
+        // A config shared by someone who is on the legacy engine and has not
+        // seen the tour.
+        let incoming = json!({
+            "theme": "dark",
+            "engine": "zapret1",
+            "zapret2MigrationDone": false,
+            "migratedFromZapret1": false,
+            "onboardingV2Seen": false,
+            "zapret2Version": null,
+            "selectedStrategyZapret2": "general (ALT).bat"
+        });
+
+        let merged = merge_settings_json(&current, incoming).unwrap();
+
+        assert_eq!(merged.theme, "dark");
+        assert_eq!(
+            merged.selected_strategy_zapret2.as_deref(),
+            Some("general (ALT).bat")
+        );
+        assert_eq!(merged.engine, zapret::engine::Engine::Zapret2);
+        assert!(merged.zapret2_migration_done);
+        assert!(merged.migrated_from_zapret1);
+        assert!(merged.onboarding_v2_seen);
+        assert_eq!(merged.zapret2_version.as_deref(), Some("2.0.0-rc2"));
+
+        // And an export does not carry them out either.
+        let exported = settings_for_export(&current).unwrap();
+        for local in LOCAL_ONLY_FIELDS {
+            assert!(exported.get(*local).is_none(), "{local} was exported");
+        }
     }
 
     #[test]

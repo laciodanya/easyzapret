@@ -1,15 +1,16 @@
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { isPermissionGranted, requestPermission } from "@tauri-apps/plugin-notification";
-import { setupAutopilotListener, useStore } from "./lib/store";
+import { onboardingBlocking, setupAutopilotListener, useStore } from "./lib/store";
 import { BootSplash } from "./components/BootSplash";
+import { EngineMigrationScreen } from "./components/EngineMigrationScreen";
+import { OnboardingTour } from "./components/OnboardingTour";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { SetupModal } from "./components/SetupModal";
 import { UpdatesModal } from "./components/UpdatesModal";
 import { WhatsNewModal } from "./components/WhatsNewModal";
 import { Toasts } from "./components/Toasts";
-import { Zapret2Tour } from "./components/Zapret2Tour";
 import { HomePage } from "./pages/Home";
 import { ZapretPage } from "./pages/Zapret";
 import { AutopilotPage } from "./pages/Autopilot";
@@ -35,13 +36,19 @@ export default function App() {
   const appInfo = useStore((s) => s.appInfo);
   const init = useStore((s) => s.init);
   const refreshStatus = useStore((s) => s.refreshStatus);
-  const zapret2TourOpen = useStore((s) => s.zapret2TourOpen);
-  const closeZapret2Tour = useStore((s) => s.closeZapret2Tour);
+  // The migration screen or the mandatory tour owns the window.
+  const blocking = useStore(onboardingBlocking);
   const scroller = useRef<HTMLDivElement>(null);
+  const shell = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     scroller.current?.scrollTo({ top: 0 });
   }, [page]);
+
+  // Nothing behind a blocking screen can be reached with the keyboard either.
+  useEffect(() => {
+    if (shell.current) shell.current.inert = blocking;
+  }, [blocking, ready]);
 
   useEffect(() => {
     init();
@@ -66,9 +73,9 @@ export default function App() {
 
     const updatesInterval = setInterval(
       () => {
-        const { settings, checkUpdates } = useStore.getState();
-        if (settings?.checkUpdatesOnStart) {
-          checkUpdates().catch(() => {});
+        const state = useStore.getState();
+        if (state.settings?.checkUpdatesOnStart && !onboardingBlocking(state)) {
+          state.checkUpdates().catch(() => {});
         }
       },
       60 * 60 * 1000,
@@ -96,7 +103,7 @@ export default function App() {
   return (
     <div className="flex h-full flex-col bg-app text-fg">
       <TitleBar />
-      <div className="flex min-h-0 flex-1">
+      <div ref={shell} className="flex min-h-0 flex-1">
         <Sidebar />
         <main className="flex min-w-0 flex-1 flex-col">
           {initError && (
@@ -122,10 +129,16 @@ export default function App() {
           </div>
         </main>
       </div>
-      <SetupModal />
-      <UpdatesModal />
-      <WhatsNewModal />
-      <Zapret2Tour open={zapret2TourOpen} onClose={closeZapret2Tour} />
+      {/* No other dialog opens on top of, or underneath, a blocking screen. */}
+      {!blocking && (
+        <>
+          <SetupModal />
+          <UpdatesModal />
+          <WhatsNewModal />
+        </>
+      )}
+      <EngineMigrationScreen />
+      <OnboardingTour />
       <Toasts />
     </div>
   );

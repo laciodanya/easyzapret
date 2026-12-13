@@ -177,12 +177,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                             "tray: zapret service ImagePath does not point at the active engine",
                         );
                     } else {
-                        let strategy =
-                            crate::zapret::engine::selected_strategy(engine).or_else(|| {
-                                crate::zapret::strategy::list_strategies_for(engine)
-                                    .ok()
-                                    .and_then(|v| v.first().cloned())
-                            });
+                        let strategy = crate::zapret::engine::startable_strategy(engine);
                         if let Some(bat) = strategy {
                             if let Err(error) =
                                 crate::zapret::process::start_strategy_locked(&state, engine, &bat)

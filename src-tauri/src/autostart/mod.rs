@@ -366,7 +366,7 @@ pub async fn run_boot_sequence(app: AppHandle) {
                 crate::zapret::process::remember_service_launch(&state, engine, &strategy, pid);
                 Ok(())
             } else {
-                let strategy = crate::zapret::engine::selected_strategy(engine)
+                let strategy = crate::zapret::engine::startable_strategy(engine)
                     .unwrap_or_else(|| "general.bat".into());
                 crate::zapret::process::start_strategy_locked(&state, engine, &strategy)
             }

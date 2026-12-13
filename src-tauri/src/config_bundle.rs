@@ -54,6 +54,9 @@ struct ServiceBundle {
     active_fake_discord: Option<String>,
     #[serde(default)]
     active_fake_game: Option<String>,
+    /// YouTube WS mode, when the exporting engine has that setting.
+    #[serde(default)]
+    youtube_ws_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,6 +108,9 @@ fn collect_service() -> ServiceBundle {
         auto_update_check: service.auto_update_check,
         active_fake_discord: fakes.as_ref().and_then(|f| f.discord_current.clone()),
         active_fake_game: fakes.as_ref().and_then(|f| f.game_current.clone()),
+        youtube_ws_mode: service
+            .youtube_ws_supported
+            .then_some(service.youtube_ws_mode),
     }
 }
 
@@ -188,6 +194,14 @@ fn apply_service(service: &ServiceBundle, warnings: &mut Vec<String>) -> bool {
         // "no_backup" is expected when lists already wrote the loaded file.
         if e != "no_backup" {
             warnings.push(format!("ipset mode: {e}"));
+        }
+    }
+    // Only an engine that has the setting can take it; elsewhere it is skipped.
+    if let Some(mode) = service.youtube_ws_mode.as_deref() {
+        if strategy::youtube_ws_supported(zapret::engine::active()) {
+            if let Err(e) = strategy::set_youtube_ws_mode(mode) {
+                warnings.push(format!("YouTube WS: {e}"));
+            }
         }
     }
     if let Some(name) = service.active_fake_discord.as_deref() {
@@ -466,7 +480,7 @@ mod tests {
             zapret2_migration_done: true,
             migrated_from_zapret1: true,
             onboarding_v2_seen: true,
-            zapret2_version: Some("2.0.0-rc2".into()),
+            zapret2_version: Some("2.0.0".into()),
             ..Settings::default()
         };
         // A config shared by someone who is on the legacy engine and has not
@@ -492,7 +506,7 @@ mod tests {
         assert!(merged.zapret2_migration_done);
         assert!(merged.migrated_from_zapret1);
         assert!(merged.onboarding_v2_seen);
-        assert_eq!(merged.zapret2_version.as_deref(), Some("2.0.0-rc2"));
+        assert_eq!(merged.zapret2_version.as_deref(), Some("2.0.0"));
 
         // And an export does not carry them out either.
         let exported = settings_for_export(&current).unwrap();

@@ -389,6 +389,10 @@ export default {
     gameUdp: "UDP only",
     ipset: "IPSet Filter",
     ipsetDesc: "IP list handling: none — off, loaded — use the list, any — all IPs. Restart zapret after changing.",
+    youtubeWs: "YouTube WS",
+    youtubeWsDesc:
+      "A separate technique for YouTube video (googlevideo.com). If video does not load or stutters, try another mode or turn it off. Restart zapret after changing it.",
+    youtubeWsOff: "Off",
     autoUpdate: "Auto-check zapret updates",
     autoUpdateDesc: "Check for new zapret releases on startup (the check_updates.enabled flag).",
     fakesTitle: "Active fakes",

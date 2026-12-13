@@ -415,7 +415,10 @@ export const useStore = create<AppStore>((set, get) => ({
       const strategies = await api.listStrategies();
       set({ strategies });
       const { settings } = get();
-      if (settings && !activeStrategy(settings) && strategies.length > 0) {
+      // Nothing selected yet, or the selected strategy is gone from the tree:
+      // a new release can drop one (2.0.0 dropped the "YouTube WS" ones).
+      const selected = activeStrategy(settings);
+      if (settings && strategies.length > 0 && (!selected || !strategies.includes(selected))) {
         const general = strategies.find((s) => s.toLowerCase() === "general.bat");
         await get().updateSettings(
           strategyPatchForEngine(settings.engine, general ?? strategies[0]),

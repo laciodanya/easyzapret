@@ -24,6 +24,7 @@ import type {
   UserListFile,
   WarpResetResult,
   WarpStatus,
+  YoutubeWsMode,
   ZapretStatus,
 } from "./types";
 
@@ -120,6 +121,7 @@ export const api = {
   setActiveFake: (kind: "discord" | "game", file: string) =>
     call<ActiveFakesStatus>("set_active_fake", { kind, file }),
   setGameFilter: (mode: string) => call<void>("set_game_filter", { mode }),
+  setYoutubeWs: (mode: YoutubeWsMode) => call<void>("set_youtube_ws", { mode }),
   setIpsetMode: (mode: string) => call<void>("set_ipset_mode", { mode }),
   setAutoUpdateCheck: (enabled: boolean) => call<void>("set_auto_update_check", { enabled }),
   updateIpsetList: () => call<void>("update_ipset_list"),

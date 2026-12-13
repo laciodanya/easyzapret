@@ -380,6 +380,7 @@ pub fn run() {
             zapret::service::get_active_fakes,
             zapret::service::set_active_fake,
             zapret::service::set_game_filter,
+            zapret::service::set_youtube_ws,
             zapret::service::set_ipset_mode,
             zapret::service::set_auto_update_check,
             zapret::service::update_ipset_list,

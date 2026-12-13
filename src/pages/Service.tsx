@@ -20,7 +20,21 @@ import {
   Switch,
   type Tone,
 } from "../components/ui";
-import type { ActiveFakesStatus, DiagItem, HostsCheck, ServiceSettings } from "../lib/types";
+import type {
+  ActiveFakesStatus,
+  DiagItem,
+  HostsCheck,
+  ServiceSettings,
+  YoutubeWsMode,
+} from "../lib/types";
+
+/** In the order FlowSeal's service.bat lists them. */
+const YOUTUBE_WS_MODES: readonly YoutubeWsMode[] = [
+  "disabled",
+  "ws-fake",
+  "ws-disorder",
+  "ws-disorder2",
+];
 
 const DIAG_TONE: Record<DiagItem["status"], Tone> = { ok: "ok", warn: "warn", fail: "fail" };
 
@@ -300,6 +314,25 @@ export function ServicePage() {
             onChange={(mode) => void run("ipset", () => api.setIpsetMode(mode))}
           />
         </Row>
+        {svc?.youtubeWsSupported && (
+          <Row title={t("service.youtubeWs")} description={t("service.youtubeWsDesc")}>
+            <Select
+              value={svc.youtubeWsMode}
+              disabled={busy !== null}
+              className="w-44"
+              onChange={(e) => {
+                const mode = YOUTUBE_WS_MODES.find((known) => known === e.target.value);
+                if (mode) void run("youtube-ws", () => api.setYoutubeWs(mode));
+              }}
+            >
+              {YOUTUBE_WS_MODES.map((mode) => (
+                <option key={mode} value={mode}>
+                  {mode === "disabled" ? t("service.youtubeWsOff") : mode}
+                </option>
+              ))}
+            </Select>
+          </Row>
+        )}
         <Row title={t("service.autoUpdate")} description={t("service.autoUpdateDesc")}>
           <Switch
             label={t("service.autoUpdate")}

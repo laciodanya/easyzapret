@@ -87,6 +87,14 @@ pub fn selected_strategy(engine: Engine) -> Option<String> {
     }
 }
 
+/// The strategy to start `engine` with: its selection when that file exists,
+/// otherwise general.bat or the first strategy of the tree. A release can
+/// drop a strategy the user had selected (2.0.0 dropped "YouTube WS").
+pub fn startable_strategy(engine: Engine) -> Option<String> {
+    let available = super::strategy::list_strategies_for(engine).unwrap_or_default();
+    pick_strategy(selected_strategy(engine).as_deref(), None, &available)
+}
+
 pub fn set_selected_strategy(engine: Engine, bat: Option<String>) -> Result<(), String> {
     settings::update(|s| match engine {
         Engine::Zapret1 => s.selected_strategy = bat,

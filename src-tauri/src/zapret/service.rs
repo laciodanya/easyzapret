@@ -861,7 +861,13 @@ pub fn restore_after_update(state: &AppState, prev: &ZapretRunState) -> Result<(
             return Ok(());
         }
     }
-    if let Some(bat) = &prev.manual_strategy {
+    if let Some(wanted) = &prev.manual_strategy {
+        // The new release may no longer ship the strategy that was running.
+        let bat = &if prev.engine.root_dir().join(wanted).is_file() {
+            wanted.clone()
+        } else {
+            super::engine::startable_strategy(prev.engine).unwrap_or_else(|| wanted.clone())
+        };
         super::process::start_strategy_for(state, prev.engine, bat)
             .map_err(|e| format!("strategy restart after update failed: {e}"))?;
         wait_for_stable_winws()
@@ -915,6 +921,10 @@ pub struct ServiceSettings {
     /// none | loaded | any
     pub ipset_mode: String,
     pub auto_update_check: bool,
+    /// disabled | ws-fake | ws-disorder | ws-disorder2
+    pub youtube_ws_mode: String,
+    /// The active engine's strategies take a YouTube WS mode (FlowSeal 2.0.0+).
+    pub youtube_ws_supported: bool,
 }
 
 /// IPSet mode is encoded in lists/ipset-all.txt content (service.bat logic):
@@ -936,14 +946,24 @@ pub fn ipset_mode() -> String {
 
 #[tauri::command]
 pub fn get_service_settings() -> ServiceSettings {
+    let engine = super::engine::active();
     ServiceSettings {
         game_filter_mode: strategy::game_filter().mode,
         ipset_mode: ipset_mode(),
-        auto_update_check: super::engine::active()
-            .utils_dir()
-            .join("check_updates.enabled")
-            .exists(),
+        auto_update_check: engine.utils_dir().join("check_updates.enabled").exists(),
+        youtube_ws_mode: strategy::youtube_ws_mode_for(engine),
+        youtube_ws_supported: strategy::youtube_ws_supported(engine),
     }
+}
+
+#[tauri::command]
+pub fn set_youtube_ws(mode: String) -> Result<(), String> {
+    strategy::set_youtube_ws_mode(&mode)?;
+    logs::append(
+        "zapret",
+        &format!("YouTube WS -> {mode} (restart zapret to apply)"),
+    );
+    Ok(())
 }
 
 #[tauri::command]

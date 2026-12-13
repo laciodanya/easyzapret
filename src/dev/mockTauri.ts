@@ -41,7 +41,7 @@ const STRATEGIES = [
 ];
 
 const APP_VERSION = "0.6.4";
-const ZAPRET2_PIN = "2.0.0-rc2";
+const ZAPRET2_PIN = "2.0.0";
 const LEGACY_PIN = "1.10.4";
 
 /**
@@ -67,6 +67,7 @@ const state = {
   tgRunning: false,
   warpConnected: false,
   warpMode: "warp",
+  youtubeWsMode: "ws-disorder",
   autopilotEnabled: true,
   testsRunning: false,
   zapretInstalled: scenario !== "fresh",
@@ -111,7 +112,8 @@ const state = {
       autoStartTg: false,
       startMinimized: false,
     },
-    lastSeenChangelogVersion: "0.6.3",
+    // Finishing the tour is what records this version's changelog as seen.
+    lastSeenChangelogVersion: scenario === "seen" || scenario === "legacy" ? APP_VERSION : "0.6.3",
     zapret2MigrationDone: !upgrading,
     migratedFromZapret1: scenario === "legacy",
     onboardingV2Seen: scenario === "seen" || scenario === "legacy",
@@ -148,7 +150,7 @@ async function runMigration() {
     state.migration = {
       phase: "failed",
       error:
-        "network error: error sending request for url (https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/tags/2.0.0-rc2)",
+        "network error: error sending request for url (https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/tags/2.0.0)",
     };
     throw new Error(state.migration.error ?? "");
   }
@@ -386,7 +388,17 @@ const handlers: Record<string, Handler> = {
     state.zapretRunning = false;
   },
   zapret_status: () => ({}),
-  get_service_settings: () => ({ gameFilterMode: "off", ipsetMode: "loaded", autoUpdateCheck: false }),
+  get_service_settings: () => ({
+    gameFilterMode: "off",
+    ipsetMode: "loaded",
+    autoUpdateCheck: false,
+    youtubeWsMode: state.youtubeWsMode,
+    // Only the new engine's strategies have the setting.
+    youtubeWsSupported: state.settings.engine === "zapret2",
+  }),
+  set_youtube_ws: (a) => {
+    state.youtubeWsMode = String(a.mode);
+  },
   get_active_fakes: () => ({
     files: ["quic_initial_www_google_com.bin", "stun.bin", "tls_clienthello_www_google_com.bin"],
     discordCurrent: "stun.bin",

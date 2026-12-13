@@ -210,10 +210,16 @@ export interface FullStatus {
   testsRunning: boolean;
 }
 
+/** How the googlevideo.com profile of FlowSeal 2.0.0+ strategies works. */
+export type YoutubeWsMode = "disabled" | "ws-fake" | "ws-disorder" | "ws-disorder2";
+
 export interface ServiceSettings {
   gameFilterMode: "off" | "all" | "tcp" | "udp";
   ipsetMode: "none" | "loaded" | "any";
   autoUpdateCheck: boolean;
+  youtubeWsMode: YoutubeWsMode;
+  /** The active engine's strategies take a YouTube WS mode. */
+  youtubeWsSupported: boolean;
 }
 
 export interface ActiveFakesStatus {

@@ -61,10 +61,10 @@ const TRUSTED_COMPONENT_ASSETS: &[TrustedComponentAsset] = &[
     TrustedComponentAsset {
         component: "zapret2",
         repo: ZAPRET_REPO,
-        tag: "2.0.0-rc2",
-        name: "zapret-discord-youtube-2.0.0-rc2.zip",
-        size: 1_795_181,
-        sha256: "fcb3588a679413db96793e731cea8762bdd509e9991949dee552732b4228e3cc",
+        tag: "2.0.0",
+        name: "zapret-discord-youtube-2.0.0.zip",
+        size: 1_795_254,
+        sha256: "d684dd566ff286a4c4fc5615e06455058859f01e98142e2853468a9509ac3d70",
         update_check: true,
     },
     TrustedComponentAsset {
@@ -94,6 +94,7 @@ const ZAPRET_USER_FILES: &[&str] = &[
     "lists/ipset-all.txt.backup",
     "utils/game_filter.enabled",
     "utils/check_updates.enabled",
+    "utils/youtube_ws.enabled",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -292,6 +293,10 @@ fn version_parts(tag: &str) -> Vec<VersionPart> {
     parts
 }
 
+fn is_prerelease_tag(tag: &str) -> bool {
+    matches!(tag, "rc" | "alpha" | "beta" | "pre" | "preview" | "dev")
+}
+
 fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
 
@@ -307,6 +312,10 @@ fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
             (Some(VersionPart::Number(0)), None) | (None, Some(VersionPart::Number(0))) => {
                 Ordering::Equal
             }
+            // "2.0.0-rc2" comes before "2.0.0". A plain letter suffix does
+            // not: FlowSeal's "1.9.9a" is the release after "1.9.9".
+            (Some(VersionPart::Text(tag)), None) if is_prerelease_tag(tag) => Ordering::Less,
+            (None, Some(VersionPart::Text(tag))) if is_prerelease_tag(tag) => Ordering::Greater,
             (Some(_), None) => Ordering::Greater,
             (None, Some(_)) => Ordering::Less,
             (None, None) => Ordering::Equal,
@@ -1500,6 +1509,29 @@ mod tests {
         assert!(is_update_available(&Some("1.9.9a".into()), "1.10.4"));
         assert!(!is_update_available(&Some("0.7.0".into()), "v0.6.0"));
         assert!(!is_update_available(&None, "1.9.9a"));
+    }
+
+    #[test]
+    fn release_candidates_come_before_the_release() {
+        // An install still on a 2.0.0 release candidate is offered 2.0.0.
+        assert!(is_update_available(&Some("2.0.0-rc2".into()), "2.0.0"));
+        assert!(is_update_available(&Some("2.0.0-rc".into()), "2.0.0"));
+        assert!(is_update_available(&Some("2.0.0-rc2".into()), "2.0.0-rc3"));
+        assert!(is_update_available(&Some("2.0.0-rc".into()), "2.0.0-rc2"));
+        assert!(!is_update_available(&Some("2.0.0".into()), "2.0.0-rc3"));
+        assert!(!is_update_available(&Some("2.0.0".into()), "2.0.0"));
+        assert!(is_update_available(&Some("1.10.4".into()), "2.0.0-rc2"));
+        // A letter suffix is a later release, as before.
+        assert!(is_update_available(&Some("1.9.9".into()), "1.9.9a"));
+        assert!(!is_update_available(&Some("1.9.9a".into()), "1.9.9"));
+    }
+
+    #[test]
+    fn zapret2_is_pinned_to_the_2_0_0_release() {
+        let pinned = trusted_component("zapret2").unwrap();
+        assert_eq!(pinned.tag, "2.0.0");
+        assert_eq!(pinned.name, "zapret-discord-youtube-2.0.0.zip");
+        assert!(ZAPRET_USER_FILES.contains(&"utils/youtube_ws.enabled"));
     }
 
     #[test]

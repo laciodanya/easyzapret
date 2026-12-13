@@ -99,6 +99,117 @@ pub fn set_game_filter_mode(mode: &str) -> Result<(), String> {
     }
 }
 
+/// One way FlowSeal 2.0.0 handles YouTube video (googlevideo.com) with the
+/// window-size trick. Mirrors the `:youtube_ws_mode` table in service.bat.
+struct YoutubeWsMode {
+    name: &'static str,
+    /// Desync actions applied to the ClientHello. Empty for `disabled`.
+    actions: &'static str,
+    /// Extra global argument the mode needs, if any.
+    extra: &'static str,
+}
+
+const YOUTUBE_WS_MODES: &[YoutubeWsMode] = &[
+    YoutubeWsMode {
+        name: "disabled",
+        actions: "",
+        extra: "",
+    },
+    YoutubeWsMode {
+        name: "ws-fake",
+        actions: "--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5 --lua-desync=multidisorder:pos=1,midsld:ip_id=zero",
+        extra: "--blob=gz:0x00000000",
+    },
+    YoutubeWsMode {
+        name: "ws-disorder",
+        actions: "--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero",
+        extra: "",
+    },
+    YoutubeWsMode {
+        name: "ws-disorder2",
+        actions: "--lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero",
+        extra: "",
+    },
+];
+
+/// What service.bat picks when `utils\youtube_ws.enabled` does not exist yet.
+const YOUTUBE_WS_DEFAULT: &str = "ws-disorder";
+const YOUTUBE_WS_OFF: &str = "disabled";
+
+fn youtube_ws_flag(engine: Engine) -> std::path::PathBuf {
+    engine.utils_dir().join("youtube_ws.enabled")
+}
+
+/// Reads the mode the way service.bat does: no file means the default, a
+/// `mode=<name>` line selects a known mode, anything else turns it off.
+fn parse_youtube_ws_mode(flag_content: Option<&str>) -> &'static str {
+    let Some(content) = flag_content else {
+        return YOUTUBE_WS_DEFAULT;
+    };
+    let requested = content
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .to_ascii_lowercase()
+                .strip_prefix("mode=")
+                .map(str::to_string)
+        })
+        .next_back();
+    requested
+        .and_then(|name| YOUTUBE_WS_MODES.iter().find(|mode| mode.name == name))
+        .map_or(YOUTUBE_WS_OFF, |mode| mode.name)
+}
+
+/// Strategies of FlowSeal 2.0.0 and newer take the YouTube WS profile from
+/// service.bat. Older trees (and zapret1) have no such switch.
+pub fn youtube_ws_supported(engine: Engine) -> bool {
+    engine == Engine::Zapret2 && engine.lua_dir().join("wssize-retry.lua").is_file()
+}
+
+pub fn youtube_ws_mode_for(engine: Engine) -> String {
+    let content = std::fs::read_to_string(youtube_ws_flag(engine)).ok();
+    parse_youtube_ws_mode(content.as_deref()).to_string()
+}
+
+pub fn set_youtube_ws_mode(mode: &str) -> Result<(), String> {
+    let engine = engine::active();
+    if !YOUTUBE_WS_MODES.iter().any(|known| known.name == mode) {
+        return Err(format!("unknown YouTube WS mode: {mode}"));
+    }
+    if !youtube_ws_supported(engine) {
+        return Err("this Zapret version has no YouTube WS setting".into());
+    }
+    let flag = youtube_ws_flag(engine);
+    if let Some(parent) = flag.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&flag, format!("mode={mode}\r\n")).map_err(|e| e.to_string())
+}
+
+/// Text that replaces `%YoutubeWSOptions%` and `%YoutubeWSProfile%` in a
+/// strategy, as service.bat builds them. `lua` is the Lua directory prefix
+/// of the launch being prepared.
+fn youtube_ws_expansion(mode: &str, lua: &str) -> (String, String) {
+    let Some(mode) = YOUTUBE_WS_MODES
+        .iter()
+        .find(|known| known.name == mode && known.name != YOUTUBE_WS_OFF)
+    else {
+        return (String::new(), String::new());
+    };
+    let mut options = format!(
+        "--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@\"{lua}wssize-compensate.lua\" --lua-init=@\"{lua}wssize-retry.lua\""
+    );
+    if !mode.extra.is_empty() {
+        options.push(' ');
+        options.push_str(mode.extra);
+    }
+    let profile = format!(
+        "--name=GooglevideoWS --filter-tcp=443 --hostlist-domains=googlevideo.com --payload=all --in-range=-s1 --lua-desync=wssize_first_retry --lua-desync=wssize_compensate --in-range=x --lua-desync=wssize:wsize=1:scale=1 --payload=tls_client_hello {} --new",
+        mode.actions
+    );
+    (options, profile)
+}
+
 /// Lists strategy bats from the active engine dir, excluding service*.bat.
 #[tauri::command]
 pub fn list_strategies() -> Result<Vec<String>, String> {
@@ -158,12 +269,26 @@ pub fn winws_args_for(engine: Engine, bat_name: &str) -> Result<Vec<String>, Str
     parse_winws_args(
         &content,
         engine.exe_name(),
-        &bin,
-        &lists,
-        &root,
-        &lua,
-        &game_filter_for(engine),
+        &BatValues {
+            bin: &bin,
+            lists: &lists,
+            root: &root,
+            lua: &lua,
+            game_filter: &game_filter_for(engine),
+            youtube_ws: &youtube_ws_mode_for(engine),
+        },
     )
+}
+
+/// What a strategy .bat leaves for service.bat to fill in: the directories,
+/// the game filter ports and the YouTube WS mode.
+struct BatValues<'a> {
+    bin: &'a str,
+    lists: &'a str,
+    root: &'a str,
+    lua: &'a str,
+    game_filter: &'a GameFilter,
+    youtube_ws: &'a str,
 }
 
 /// Joins a `cmd` command that starts at `start` and is continued with `^`.
@@ -205,12 +330,9 @@ fn join_continued_command(lines: &[&str], start: usize) -> String {
 fn parse_winws_args(
     content: &str,
     exe_name: &str,
-    bin: &str,
-    lists: &str,
-    root: &str,
-    lua: &str,
-    gf: &GameFilter,
+    values: &BatValues,
 ) -> Result<Vec<String>, String> {
+    let gf = values.game_filter;
     let lines: Vec<&str> = content.lines().collect();
     let needle = exe_name.to_ascii_lowercase();
     let start_idx = lines
@@ -232,14 +354,22 @@ fn parse_winws_args(
     // leave stray backslashes and winws2 fails to load Lua (immediate exit).
     let rest = rest.replace("@\\\"", "@\"").replace("\\\"", "\"");
 
+    // FlowSeal 2.0.0 strategies take the YouTube WS options and profile from
+    // service.bat. Each stands for several arguments (or none), so they are
+    // filled in before the line is split.
+    let (ws_options, ws_profile) = youtube_ws_expansion(values.youtube_ws, values.lua);
+    let rest = rest
+        .replace("%YoutubeWSOptions%", &ws_options)
+        .replace("%YoutubeWSProfile%", &ws_profile);
+
     let tokens = tokenize(&rest);
     let args: Vec<String> = tokens
         .into_iter()
         .map(|t| {
-            t.replace("%BIN%", bin)
-                .replace("%LISTS%", lists)
-                .replace("%LUA%", lua)
-                .replace("%~dp0", root)
+            t.replace("%BIN%", values.bin)
+                .replace("%LISTS%", values.lists)
+                .replace("%LUA%", values.lua)
+                .replace("%~dp0", values.root)
                 .replace("%GameFilterTCP%", &gf.tcp)
                 .replace("%GameFilterUDP%", &gf.udp)
                 .replace(
@@ -290,13 +420,19 @@ pub fn service_launch_args(engine: Engine, bat_name: &str) -> Result<Vec<String>
     let path = engine.root_dir().join(bat_name);
     let content = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    service_launch_args_from(engine, &content, &game_filter_for(engine))
+    service_launch_args_from(
+        engine,
+        &content,
+        &game_filter_for(engine),
+        &youtube_ws_mode_for(engine),
+    )
 }
 
 fn service_launch_args_from(
     engine: Engine,
     content: &str,
     gf: &GameFilter,
+    youtube_ws: &str,
 ) -> Result<Vec<String>, String> {
     let (bin, lists, root, lua, chdir) = match engine {
         Engine::Zapret2 => (
@@ -314,7 +450,18 @@ fn service_launch_args_from(
             false,
         ),
     };
-    let mut args = parse_winws_args(content, engine.exe_name(), &bin, &lists, &root, &lua, gf)?;
+    let mut args = parse_winws_args(
+        content,
+        engine.exe_name(),
+        &BatValues {
+            bin: &bin,
+            lists: &lists,
+            root: &root,
+            lua: &lua,
+            game_filter: gf,
+            youtube_ws,
+        },
+    )?;
     if chdir {
         args.insert(0, "--chdir".to_string());
     }
@@ -467,26 +614,41 @@ mod tests {
         parse_winws_args(
             content,
             "winws.exe",
-            "C:\\EasyZapret\\zapret\\bin\\",
-            "C:\\EasyZapret\\zapret\\lists\\",
-            "C:\\EasyZapret\\zapret\\",
-            "C:\\EasyZapret\\zapret\\lua\\",
-            gf,
+            &BatValues {
+                bin: "C:\\EasyZapret\\zapret\\bin\\",
+                lists: "C:\\EasyZapret\\zapret\\lists\\",
+                root: "C:\\EasyZapret\\zapret\\",
+                lua: "C:\\EasyZapret\\zapret\\lua\\",
+                game_filter: gf,
+                youtube_ws: YOUTUBE_WS_OFF,
+            },
         )
         .unwrap()
     }
 
+    /// Parses a zapret2 strategy with YouTube WS turned off.
     fn parse_v2(content: &str) -> Vec<String> {
+        parse_v2_ws(content, YOUTUBE_WS_OFF)
+    }
+
+    fn parse_v2_ws(content: &str, youtube_ws: &str) -> Vec<String> {
         parse_winws_args(
             content,
             "winws2.exe",
-            "C:\\EasyZapret\\zapret2\\bin\\",
-            "C:\\EasyZapret\\zapret2\\lists\\",
-            "C:\\EasyZapret\\zapret2\\",
-            "C:\\EasyZapret\\zapret2\\lua\\",
-            &gf_off(),
+            &BatValues {
+                bin: "C:\\EasyZapret\\zapret2\\bin\\",
+                lists: "C:\\EasyZapret\\zapret2\\lists\\",
+                root: "C:\\EasyZapret\\zapret2\\",
+                lua: "C:\\EasyZapret\\zapret2\\lua\\",
+                game_filter: &gf_off(),
+                youtube_ws,
+            },
         )
         .unwrap()
+    }
+
+    fn count_prefixed(args: &[String], prefix: &str) -> usize {
+        args.iter().filter(|a| a.starts_with(prefix)).count()
     }
 
     fn fixture(engine: &str, name: &str) -> String {
@@ -576,11 +738,14 @@ mod tests {
         assert!(parse_winws_args(
             &content,
             "winws2.exe",
-            "B\\",
-            "L\\",
-            "R\\",
-            "Lua\\",
-            &gf_off(),
+            &BatValues {
+                bin: "B\\",
+                lists: "L\\",
+                root: "R\\",
+                lua: "Lua\\",
+                game_filter: &gf_off(),
+                youtube_ws: YOUTUBE_WS_OFF,
+            },
         )
         .is_err());
     }
@@ -627,7 +792,7 @@ mod tests {
             ),
         ];
         for (name, lua_inits, last) in cases {
-            let content = fixture("zapret2", name);
+            let content = fixture("zapret2-rc2", name);
             let args = parse_v2(&content);
             assert_profiles_and_lua(&content, &args);
             assert_eq!(
@@ -643,14 +808,16 @@ mod tests {
                 "{name}"
             );
         }
-        let ws2 = parse_v2(&fixture("zapret2", "general (YouTube WS2).bat"));
+        let ws2 = parse_v2(&fixture("zapret2-rc2", "general (YouTube WS2).bat"));
         assert!(ws2.contains(
             &"--lua-init=@C:\\EasyZapret\\zapret2\\lua\\wssize-compensate.lua".to_string()
         ));
     }
 
+    /// Every strategy of the pinned FlowSeal 2.0.0 release, in every YouTube
+    /// WS mode: nothing is dropped and no `%VARIABLE%` reaches winws2.
     #[test]
-    fn parses_every_rc2_strategy() {
+    fn parses_every_2_0_0_strategy_in_every_youtube_ws_mode() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/zapret2");
         let mut names: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
@@ -658,18 +825,120 @@ mod tests {
             .filter(|n| n.to_lowercase().ends_with(".bat"))
             .collect();
         names.sort();
-        assert_eq!(names.len(), 26, "{names:?}");
+        assert_eq!(names.len(), 24, "{names:?}");
         for name in &names {
             let content = fixture("zapret2", name);
-            let args = parse_v2(&content);
-            assert!(!args.is_empty(), "{name}");
-            assert_profiles_and_lua(&content, &args);
-            assert!(
-                args[0].starts_with("--wf-tcp"),
-                "{name} started at {}",
-                args[0]
-            );
+            assert!(content.contains("%YoutubeWSOptions%"), "{name}");
+            assert!(content.contains("%YoutubeWSProfile%"), "{name}");
+
+            let off = parse_v2(&content);
+            assert_profiles_and_lua(&content, &off);
+            assert!(off[0].starts_with("--wf-tcp"), "{name}: {}", off[0]);
+            assert!(!off.iter().any(|a| a.contains("GooglevideoWS")), "{name}");
+
+            // (mode, desync actions it adds to the three of the profile itself)
+            for (mode, actions) in [("ws-fake", 2), ("ws-disorder", 1), ("ws-disorder2", 1)] {
+                let on = parse_v2_ws(&content, mode);
+                assert_eq!(
+                    count_prefixed(&on, "--lua-init="),
+                    count_prefixed(&off, "--lua-init=") + 2,
+                    "{name} {mode}"
+                );
+                assert_eq!(
+                    count_prefixed(&on, "--lua-desync="),
+                    count_prefixed(&off, "--lua-desync=") + 3 + actions,
+                    "{name} {mode}"
+                );
+                assert_eq!(
+                    count_prefixed(&on, "--name="),
+                    count_prefixed(&off, "--name=") + 1,
+                    "{name} {mode}"
+                );
+                assert_eq!(on.last(), off.last(), "{name} {mode}");
+            }
+
+            for mode in YOUTUBE_WS_MODES {
+                let args = parse_v2_ws(&content, mode.name);
+                assert!(
+                    args.iter().all(|a| !a.contains('%') && !a.contains('^')),
+                    "{name} {}: {args:?}",
+                    mode.name
+                );
+            }
         }
+    }
+
+    #[test]
+    fn youtube_ws_profile_lands_where_service_bat_puts_it() {
+        let content = fixture("zapret2", "general.bat");
+        let args = parse_v2_ws(&content, "ws-disorder");
+
+        // The options follow the WinDivert filters on the launch line.
+        assert!(args[0].starts_with("--wf-tcp-out="));
+        assert!(args[1].starts_with("--wf-udp-out="));
+        assert_eq!(
+            &args[2..6],
+            [
+                "--wf-tcp-empty=1",
+                "--ipcache-hostname=1",
+                "--lua-init=@C:\\EasyZapret\\zapret2\\lua\\wssize-compensate.lua",
+                "--lua-init=@C:\\EasyZapret\\zapret2\\lua\\wssize-retry.lua",
+            ]
+        );
+
+        // The profile is a complete block right before "Domain Quic".
+        let start = args
+            .iter()
+            .position(|a| a == "--name=GooglevideoWS")
+            .unwrap();
+        let end = args.iter().position(|a| a == "--name=Domain Quic").unwrap();
+        assert_eq!(
+            &args[start..end],
+            [
+                "--name=GooglevideoWS",
+                "--filter-tcp=443",
+                "--hostlist-domains=googlevideo.com",
+                "--payload=all",
+                "--in-range=-s1",
+                "--lua-desync=wssize_first_retry",
+                "--lua-desync=wssize_compensate",
+                "--in-range=x",
+                "--lua-desync=wssize:wsize=1:scale=1",
+                "--payload=tls_client_hello",
+                "--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero",
+                "--new",
+            ]
+        );
+        assert_eq!(args[start - 1], "--new");
+
+        // ws-fake also needs its blob declared among the global options.
+        let fake = parse_v2_ws(&content, "ws-fake");
+        assert_eq!(fake[6], "--blob=gz:0x00000000");
+        assert!(fake
+            .iter()
+            .any(|a| a
+                == "--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5"));
+    }
+
+    #[test]
+    fn youtube_ws_mode_is_read_the_way_service_bat_reads_it() {
+        // No flag file yet: service.bat starts with ws-disorder.
+        assert_eq!(parse_youtube_ws_mode(None), "ws-disorder");
+        assert_eq!(parse_youtube_ws_mode(Some("mode=ws-fake\r\n")), "ws-fake");
+        assert_eq!(
+            parse_youtube_ws_mode(Some("MODE=WS-Disorder2\r\n")),
+            "ws-disorder2"
+        );
+        assert_eq!(parse_youtube_ws_mode(Some("mode=disabled\r\n")), "disabled");
+        // A file that names no known mode turns the profile off.
+        assert_eq!(parse_youtube_ws_mode(Some("")), "disabled");
+        assert_eq!(parse_youtube_ws_mode(Some("ENABLED\r\n")), "disabled");
+        assert_eq!(parse_youtube_ws_mode(Some("mode=ws-new\r\n")), "disabled");
+        // The last line wins.
+        assert_eq!(
+            parse_youtube_ws_mode(Some("mode=ws-fake\r\nmode=disabled\r\n")),
+            "disabled"
+        );
     }
 
     #[test]
@@ -701,7 +970,23 @@ mod tests {
     #[test]
     fn zapret2_service_uses_chdir_and_relative_paths() {
         let content = fixture("zapret2", "general.bat");
-        let args = service_launch_args_from(Engine::Zapret2, &content, &gf_off()).unwrap();
+
+        // With YouTube WS on, its Lua files are relative to bin\ too, exactly
+        // as service.bat writes them.
+        let with_ws =
+            service_launch_args_from(Engine::Zapret2, &content, &gf_off(), "ws-disorder").unwrap();
+        assert_eq!(with_ws[0], "--chdir");
+        assert!(with_ws
+            .iter()
+            .any(|a| a == "--lua-init=@..\\lua\\wssize-compensate.lua"));
+        assert!(with_ws
+            .iter()
+            .any(|a| a == "--lua-init=@..\\lua\\wssize-retry.lua"));
+        assert!(with_ws.iter().any(|a| a == "--name=GooglevideoWS"));
+        assert!(!with_ws.iter().any(|a| a.contains(":\\") || a.contains('%')));
+
+        let args =
+            service_launch_args_from(Engine::Zapret2, &content, &gf_off(), YOUTUBE_WS_OFF).unwrap();
         assert_eq!(args[0], "--chdir");
         assert_eq!(
             args.iter().filter(|a| a.starts_with("--lua-init=")).count(),
@@ -739,7 +1024,8 @@ mod tests {
     #[test]
     fn zapret1_service_keeps_absolute_paths_without_chdir() {
         let content = fixture("zapret1", "general.bat");
-        let args = service_launch_args_from(Engine::Zapret1, &content, &gf_off()).unwrap();
+        let args =
+            service_launch_args_from(Engine::Zapret1, &content, &gf_off(), YOUTUBE_WS_OFF).unwrap();
         assert!(!args.iter().any(|a| a == "--chdir"));
         assert!(args[0].starts_with("--wf-tcp="));
         assert_eq!(

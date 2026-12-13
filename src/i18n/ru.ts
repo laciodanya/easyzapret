@@ -389,6 +389,10 @@ export default {
     gameUdp: "Только UDP",
     ipset: "IPSet Filter",
     ipsetDesc: "Режим обработки IP-списков: none — выключен, loaded — по списку, any — все IP. После смены перезапустите zapret.",
+    youtubeWs: "YouTube WS",
+    youtubeWsDesc:
+      "Отдельный приём для видео YouTube (googlevideo.com). Если видео не грузится или тормозит, попробуйте другой режим или выключите. После смены перезапустите zapret.",
+    youtubeWsOff: "Выключен",
     autoUpdate: "Автопроверка обновлений zapret",
     autoUpdateDesc: "Проверять новые релизы zapret при запуске (флаг check_updates.enabled).",
     fakesTitle: "Активные фейки",

@@ -23,6 +23,7 @@ for ($i = 1; $i -le $Runs; $i++) {
     $p.StartInfo.FileName = $exe
     $p.StartInfo.WorkingDirectory = [IO.Path]::GetDirectoryName($exe)
     $p.StartInfo.UseShellExecute = $false
+    $p.StartInfo.Arguments = "--ephemeral"
     $started = $false
     try {
         $clock = [Diagnostics.Stopwatch]::StartNew()

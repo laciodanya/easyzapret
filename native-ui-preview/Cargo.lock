@@ -757,9 +757,10 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "easyzapret-shell-preview"
-version = "0.7.0-alpha.1"
+version = "0.7.0-rc.1"
 dependencies = [
  "eframe",
+ "tempfile",
 ]
 
 [[package]]

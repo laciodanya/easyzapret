@@ -1,8 +1,9 @@
 [package]
 name = "easyzapret-shell-preview"
-version = "0.7.0-alpha.1"
+version = "0.7.0-rc.1"
 edition = "2021"
 publish = false
 
 [dependencies]
 eframe = { version = "=0.31.1", default-features = false, features = ["accesskit", "default_fonts", "glow", "x11"] }
+tempfile = "=3.27.0"

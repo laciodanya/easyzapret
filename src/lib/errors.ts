@@ -1,6 +1,7 @@
 import type { TFunction } from "i18next";
 
 const KNOWN_ERRORS = [
+  "windivert_busy",
   "already_running",
   "service_running",
   "not_installed",

@@ -10,6 +10,7 @@ import type { ServiceHealth } from "../lib/types";
 import { switchWarp, warpOutcomeMessage } from "../lib/warp";
 import { Icon, type IconName } from "../components/icons";
 import { PowerButton } from "../components/PowerButton";
+import { SnowCap } from "../components/Winter";
 import { StrategyPickerModal } from "../components/StrategyPickerModal";
 import { Badge, IconButton, StatusDot, type Tone } from "../components/ui";
 
@@ -221,8 +222,9 @@ export function HomePage() {
           type="button"
           disabled={viaService || engineSwitching}
           onClick={() => setPickerOpen(true)}
-          className="flex min-w-64 items-center justify-between gap-4 rounded-panel border border-line bg-panel px-4 py-2.5 text-left transition-colors enabled:hover:border-line-strong disabled:opacity-50"
+          className="relative flex min-w-64 items-center justify-between gap-4 rounded-panel border border-line bg-panel px-4 py-2.5 text-left transition-colors enabled:hover:border-line-strong disabled:opacity-50"
         >
+          <SnowCap flat />
           <span className="min-w-0">
             <span className="block text-xs text-muted">{t("home.strategyLabel")}</span>
             <span className="block truncate text-sm font-medium">{strategyName}</span>

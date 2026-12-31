@@ -381,6 +381,10 @@ pub fn start_strategy_locked(
     engine: Engine,
     bat_name: &str,
 ) -> Result<(), String> {
+    super::startup::retry(|| start_strategy_once(state, engine, bat_name))
+}
+
+fn start_strategy_once(state: &AppState, engine: Engine, bat_name: &str) -> Result<(), String> {
     let exe = engine.exe_path();
     if !exe.exists() {
         return Err(match engine {
@@ -468,12 +472,15 @@ pub fn start_strategy_locked(
         match child.try_wait() {
             Ok(Some(status)) => {
                 std::thread::sleep(Duration::from_millis(50));
+                let tail = output_tail(&output);
                 let message = format!(
-                    "{} exited during startup of '{bat_name}' ({status}): {}",
-                    engine.exe_name(),
-                    output_tail(&output)
+                    "{} exited during startup of '{bat_name}' ({status}): {tail}",
+                    engine.exe_name()
                 );
                 logs::error("zapret", &message);
+                if super::startup::filter_busy(&tail) {
+                    return Err(super::startup::BUSY.into());
+                }
                 return Err(message);
             }
             Ok(None) if Instant::now() >= deadline => break,
@@ -488,12 +495,15 @@ pub fn start_strategy_locked(
         std::thread::sleep(Duration::from_millis(150));
     }
     if !pid_alive(pid) {
+        let tail = output_tail(&output);
         let message = format!(
-            "{} pid {pid} disappeared during startup of '{bat_name}': {}",
-            engine.exe_name(),
-            output_tail(&output)
+            "{} pid {pid} disappeared during startup of '{bat_name}': {tail}",
+            engine.exe_name()
         );
         logs::error("zapret", &message);
+        if super::startup::filter_busy(&tail) {
+            return Err(super::startup::BUSY.into());
+        }
         return Err(message);
     }
 
@@ -613,10 +623,10 @@ pub fn observe(state: &AppState, service_state: Option<&str>) -> ObservedZapret 
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn start_zapret(state: State<'_, AppState>, strategy_file: String) -> Result<(), String> {
-    let engine = engine::active();
     let _guard = lock_lifecycle();
+    let engine = engine::active();
     reject_user_start(&state)?;
     match super::service::installed_service_matches_engine(engine)? {
         Some(true) => {

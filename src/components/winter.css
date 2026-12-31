@@ -1,0 +1,80 @@
+.ez-snow-cap {
+  display: none;
+  position: absolute;
+  pointer-events: none;
+  width: 100%;
+  left: 0;
+  top: -10px;
+  fill: #fbfdff;
+  filter: drop-shadow(0 1.5px 0 #c4dcf6) drop-shadow(0 2px 3px #38589433);
+}
+
+.ez-winter .ez-snow-cap {
+  display: block;
+}
+
+.ez-snow-cap[data-small="true"] {
+  top: -6px;
+}
+
+.ez-snow-cap[data-flip="true"] {
+  transform: scaleX(-1);
+}
+
+.ez-snowfall {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  color: #fff;
+  animation: ez-fade-in 1s ease-out;
+}
+
+.ez-snowfall span {
+  position: absolute;
+  top: -10px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 3px #6895d595;
+  animation: ez-fall linear infinite;
+}
+
+.dark .ez-snowfall span {
+  box-shadow: 0 0 5px #c6e7ff77;
+}
+
+.ez-snowfall span.ez-crystal {
+  background: transparent;
+  box-shadow: none;
+  filter: drop-shadow(0 1px 1px #6196d288);
+}
+
+.ez-crystal svg {
+  animation: ez-turn 16s linear infinite;
+}
+
+@keyframes ez-turn {
+  to { transform: rotate(360deg); }
+}
+
+.ez-snowfall span:nth-child(odd) {
+  animation-name: ez-drift;
+}
+
+@keyframes ez-fall {
+  0% { transform: translate(-18px, 0); }
+  35% { transform: translate(22px, 35vh); }
+  65% { transform: translate(4px, 65vh); }
+  100% { transform: translate(35px, 100vh); }
+}
+
+@keyframes ez-drift {
+  0% { transform: translate(15px, 0); }
+  45% { transform: translate(-32px, 45vh); }
+  80% { transform: translate(-5px, 80vh); }
+  100% { transform: translate(-15px, 100vh); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ez-snowfall { display: none; }
+}

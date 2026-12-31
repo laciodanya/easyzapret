@@ -80,6 +80,7 @@ export default {
     zapret2_not_installed: "Zapret did not install. Check the network and try again.",
     engine_migration_running: "The move to the new Zapret is already running.",
     zapret_tests_running: "Wait for the strategy test to finish first.",
+    windivert_busy: "The WinDivert network filter is busy (0x8032000A). Close other copies of Zapret and retry. If the error persists, restart Windows.",
     files_busy: "Zapret files are being replaced. Wait until the update finishes.",
     generic: "An error occurred: {{message}}",
     initFailed: "Could not load settings. Try restarting the app.",
@@ -318,25 +319,13 @@ export default {
     title: "What's new in {{version}}",
     gotIt: "Got it",
     items: {
-      engine: {
-        title: "Zapret 2.0 is the main engine",
-        text: "The app moved to the new core with bypass rules written in Lua. The first launch of this version moves you to it automatically.",
+      startup: {
+        title: "Automatic retries for Zapret",
+        text: "When the network filter is busy, EasyZapret waits and retries up to twice. Full error details stay in the log.",
       },
-      legacy: {
-        title: "The legacy Zapret is one switch away",
-        text: "The Legacy switch in the title bar brings back Zapret 1.10.4. If it is not on disk, it is downloaded for you.",
-      },
-      components: {
-        title: "Both engines in Settings",
-        text: "Components shows the versions of the new and the legacy Zapret, and either can be reinstalled.",
-      },
-      updates: {
-        title: "Updates for the new one only",
-        text: "The update check follows the new Zapret and Telegram Proxy. The legacy one is frozen at 1.10.4.",
-      },
-      warp: {
-        title: "WARP connects more reliably",
-        text: "The client is found on a non-system drive too, the connect on startup is retried, and when WARP does not answer in time the app says what to check.",
+      winter: {
+        title: "Winter decorations",
+        text: "During the holidays, snow falls in the window and settles on the buttons. With reduced motion enabled, only the snow on buttons appears.",
       },
     },
   },

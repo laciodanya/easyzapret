@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "./icons";
+import { SnowCap } from "./Winter";
 import { Spinner, cn } from "./ui";
 
 type PowerSize = "lg" | "md";
@@ -54,6 +55,7 @@ export function PowerButton({
         disabled && !busy && "opacity-45",
       )}
     >
+      <SnowCap small={size === "md"} flip={icon === "cloud"} />
       {ripple > 0 && (
         <span
           key={ripple}

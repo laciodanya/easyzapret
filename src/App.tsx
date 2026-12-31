@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { isPermissionGranted, requestPermission } from "@tauri-apps/plugin-notification";
 import { onboardingBlocking, setupAutopilotListener, useStore } from "./lib/store";
 import { BootSplash } from "./components/BootSplash";
+import { Snowfall, useWinter } from "./components/Winter";
 import { EngineMigrationScreen } from "./components/EngineMigrationScreen";
 import { OnboardingTour } from "./components/OnboardingTour";
 import { Sidebar } from "./components/Sidebar";
@@ -31,6 +32,7 @@ function pollDelayMs(): number {
 export default function App() {
   const { t } = useTranslation();
   const ready = useStore((s) => s.ready);
+  const winter = useWinter();
   const initError = useStore((s) => s.initError);
   const page = useStore((s) => s.page);
   const appInfo = useStore((s) => s.appInfo);
@@ -103,7 +105,8 @@ export default function App() {
   return (
     <div className="flex h-full flex-col bg-app text-fg">
       <TitleBar />
-      <div ref={shell} className="flex min-h-0 flex-1">
+      <div ref={shell} className={`relative flex min-h-0 flex-1${winter ? " ez-winter" : ""}`}>
+        {winter && !blocking && <Snowfall />}
         <Sidebar />
         <main className="flex min-w-0 flex-1 flex-col">
           {initError && (

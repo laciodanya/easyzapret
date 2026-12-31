@@ -40,7 +40,7 @@ const STRATEGIES = [
   "general (SIMPLE FAKE ALT).bat",
 ];
 
-const APP_VERSION = "0.6.4";
+const APP_VERSION = "0.6.5";
 const ZAPRET2_PIN = "2.0.0";
 const LEGACY_PIN = "1.10.4";
 

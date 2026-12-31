@@ -432,6 +432,10 @@ fn wait_for_running_pid() -> Result<u32, String> {
         let (_ok, out) = run_capture("sc", &["queryex", "zapret"]);
         last = out;
         let (state, pid) = parse_sc_queryex(&last);
+        if state.as_deref() == Some("STOPPED") && super::startup::filter_busy(&last) {
+            logs::error("zapret", &last);
+            return Err(super::startup::BUSY.into());
+        }
         if state.as_deref() == Some("RUNNING") {
             if let Some(pid) = pid.filter(|pid| *pid != 0) {
                 return Ok(pid);
@@ -624,6 +628,10 @@ fn rollback_service_start() {
 /// The ImagePath must already point at `engine`'s executable. After `sc start`
 /// this waits until the service is RUNNING and checks that its PID is that exe.
 pub fn start_installed_service_for(engine: Engine) -> Result<u32, String> {
+    super::startup::retry(|| start_service_once(engine))
+}
+
+fn start_service_once(engine: Engine) -> Result<u32, String> {
     #[cfg(not(windows))]
     {
         let _ = engine;
@@ -664,6 +672,10 @@ pub fn start_installed_service_for(engine: Engine) -> Result<u32, String> {
                     || out.to_lowercase().contains("1056")
                     || matches!(now.as_deref(), Some("RUNNING") | Some("START_PENDING"));
                 if !pending {
+                    if super::startup::filter_busy(&out) {
+                        logs::error("zapret", &out);
+                        return Err(super::startup::BUSY.into());
+                    }
                     return Err(format!("failed to start zapret service: {}", out.trim()));
                 }
             }
@@ -671,7 +683,9 @@ pub fn start_installed_service_for(engine: Engine) -> Result<u32, String> {
         let pid = match wait_for_running_pid() {
             Ok(pid) => pid,
             Err(error) => {
-                if start_succeeded {
+                // A failed WFP start is already STOPPED. Do not stop a new
+                // instance if another controller restarts it in the meantime.
+                if start_succeeded && error != super::startup::BUSY {
                     rollback_service_start();
                 }
                 return Err(error);
